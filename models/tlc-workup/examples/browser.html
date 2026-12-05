@@ -1,0 +1,68 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT -->
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TLC・分液・緩衝液（いちばん短い例）</title>
+<style>
+  body{font-family:system-ui,sans-serif;max-width:860px;margin:24px auto;padding:0 16px;line-height:1.6;color:#121a2c}
+  input,button{font:inherit;padding:6px 10px}
+  input{width:min(100%,420px)}
+  table{border-collapse:collapse;margin-top:12px;font-size:14px}
+  td,th{border-bottom:1px solid #d9deea;padding:4px 10px;text-align:left}
+  .note{color:#55607a;font-size:13px}
+</style>
+</head>
+<body>
+<h1>TLC・分液・緩衝液</h1>
+<p class="note">このフォルダを HTTP で配って開く（例：リポジトリの直下で <code>python -m http.server --bind 127.0.0.1</code> → <code>/models/tlc-workup/examples/browser.html</code>）。計算はブラウザの中だけで、外へ何も送らない。</p>
+<p><input id="smi" value="O=C(O)c1ccccc1" aria-label="SMILES"> <button id="go" disabled>計算する</button></p>
+<p id="msg" class="note">部品を読み込んでいる。</p>
+<h2>分液：水層の pH ごとの log D（中性の形の分配と電離から）</h2>
+<table><thead><tr><th>溶媒</th><th>pH 2</th><th>pH 7</th><th>pH 10</th></tr></thead><tbody id="lle"></tbody></table>
+<h2>TLC：ヘキサン／酢酸エチル（構造だけからの見込み。幅が広い）</h2>
+<table><thead><tr><th>酢酸エチル</th><th>Rf</th><th>幅（約 7 割が入る）</th></tr></thead><tbody id="tlc"></tbody></table>
+
+<!-- pka_rules.js と features.js は、どちらも ChromFeatures の名前で出る。pka_rules.js を先に読んで、別の名前に取っておく -->
+<script src="../js/pka_rules.js"></script>
+<script>window.TLWPkaRules = window.ChromFeatures;</script>
+<script src="../js/features.js"></script>
+<script src="../js/parent.js"></script>
+<script src="../js/abraham.js"></script>
+<script src="../js/chem.js"></script>
+<script src="../js/tlc_model.js"></script>
+<script src="../js/lle_model.js"></script>
+<script src="../js/buffer_model.js"></script>
+<script src="../js/tlc_workup.js"></script>
+<script src="../../../vendor/rdkit/RDKit_minimal.js"></script>
+<script>
+(function () {
+  var $ = function (id) { return document.getElementById(id); }, RDKit = null, W = null;
+  function cell(s) { var td = document.createElement('td'); td.textContent = s; return td; }
+  function row(tb, cells) { var tr = document.createElement('tr'); cells.forEach(function (c) { tr.appendChild(cell(c)); }); tb.appendChild(tr); }
+  function run() {
+    var c = W.describe(RDKit, $('smi').value.trim());
+    $('lle').textContent = ''; $('tlc').textContent = '';
+    if (c.error) { $('msg').textContent = '読めない構造（' + c.error + '）'; return; }
+    $('msg').textContent = c.can + '　log P ' + c.logP + '（' + (c.logPsrc === 'logd' ? '実測' : '計算') + '）　pKa ' +
+      (c.pKaList.map(function (s) { return (s.type === 'acid' ? '酸 ' : '塩基 ') + s.value; }).join('、') || 'なし') + '（' + ({ logd: '実測', rule: '規則', rep: '代表値' }[c.pKsrc] || c.pKsrc) + '）';
+    var oct = W.data.solvents.octanol;
+    W.data.solvents.lle.forEach(function (sv) { row($('lle'), [sv.name].concat([2, 7, 10].map(function (pH) { return W.lle.logD(c, sv, oct, pH).toFixed(2); }))); });
+    var pair = W.pair('hex_ea'), cv = W.tlc.curve(pair, 'hex_ea', c, [], true);
+    [0.05, 0.1, 0.2, 0.3, 0.5, 0.8].forEach(function (phi) { var p = W.tlc.predict(pair, cv, phi); row($('tlc'), [Math.round(phi * 100) + ' %', p.rf.toFixed(2), p.lo.toFixed(2) + '〜' + p.hi.toFixed(2)]); });
+  }
+  // 簡易のサーバーは同時の読み込みで詰まることがあるので、読み込みは 2 回までやり直す
+  function retry(fn, n) { return fn().catch(function (e) { if (n <= 0) throw e; return new Promise(function (ok) { setTimeout(ok, 600); }).then(function () { return retry(fn, n - 1); }); }); }
+  function getJSON(name) { return retry(function () { return fetch('../weights/' + name + '.json').then(function (r) { if (!r.ok) throw new Error(name + ' ' + r.status); return r.json(); }); }, 2); }
+  var parts = { F: window.ChromFeatures, P: window.TLWPkaRules, Par: window.ChromParent, A: window.SolAbraham, Chem: window.TLWChem, tlc: window.TLWTlc, lle: window.TLWLle, buf: window.TLWBuf };
+  retry(function () { return window.initRDKitModule({ locateFile: function (f) { return '../../../vendor/rdkit/' + f; } }); }, 2)
+    .then(function (R) { RDKit = R; return Promise.all(TlcWorkup.WEIGHTS.map(getJSON)); })
+    .then(function (list) { var data = {}; TlcWorkup.WEIGHTS.forEach(function (k, i) { data[k] = list[i]; }); W = TlcWorkup.fromData(parts, data); $('go').disabled = false; run(); })
+    .catch(function (e) { $('msg').textContent = '読み込めなかった：' + e.message; });
+  $('go').onclick = run;
+  $('smi').addEventListener('keydown', function (e) { if (e.key === 'Enter') run(); });
+})();
+</script>
+</body>
+</html>
