@@ -1,0 +1,66 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT -->
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>IR スペクトルの予測（いちばん短い例）</title>
+<style>
+  body{font-family:system-ui,sans-serif;max-width:860px;margin:24px auto;padding:0 16px;line-height:1.6;color:#121a2c}
+  input,select,button{font:inherit;padding:6px 10px}
+  input{width:min(100%,420px)}
+  svg{width:100%;height:auto;background:#f2f4f8;border-radius:8px;margin-top:12px}
+  table{border-collapse:collapse;margin-top:12px;font-size:14px}
+  td,th{border-bottom:1px solid #d9deea;padding:4px 10px;text-align:left}
+  .note{color:#55607a;font-size:13px}
+</style>
+</head>
+<body>
+<h1>IR スペクトルの予測</h1>
+<p class="note">このフォルダを HTTP で配って開く（例：リポジトリの直下で <code>python -m http.server</code> → <code>/models/ir-spectrum/examples/browser.html</code>）。計算はブラウザの中だけで、外へ何も送らない。</p>
+<p><input id="smi" value="CCOC(=O)c1ccccc1" aria-label="SMILES">
+<select id="mode" aria-label="測り方"><option value="atr">ATR（液体・固体）</option><option value="transmission">透過（仮）</option><option value="solution">希薄溶液（仮）</option><option value="gas">気相（補正なし）</option></select>
+<button id="go" disabled>予測する</button></p>
+<p id="msg" class="note">部品を読み込んでいる。</p>
+<svg id="plot" viewBox="0 0 800 300" role="img" aria-label="予測した IR スペクトル"></svg>
+<table><thead><tr><th>波数 / cm⁻¹</th><th>強さ</th><th>帰属</th></tr></thead><tbody id="rows"></tbody></table>
+
+<script src="../../../vendor/rdkit/RDKit_minimal.js"></script>
+<script src="../js/irgraph.js"></script>
+<script src="../js/irpeak.js"></script>
+<script src="../js/ir_peak_conditions.js"></script>
+<script src="../js/ir_page.js"></script>
+<script src="../js/ir_carbonyl.js"></script>
+<script src="../js/ir_spectrum.js"></script>
+<script>
+(function () {
+  var $ = function (id) { return document.getElementById(id); }, RDKit = null, IR = null;
+  function esc(s) { return String(s).replace(/[&<>]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]; }); }
+  function run() {
+    var r = IR.predict(RDKit, $('smi').value.trim(), { mode: $('mode').value });
+    if (!r.ok) { $('msg').textContent = r.warnings.map(function (w) { return w.t; }).join('／'); return; }
+    var notes = r.warnings.map(function (w) { return '注意：' + w.t; });
+    r.anchors.forEach(function (a) { notes.push('実測で決めた位置：' + a.group + ' ' + a.nu + ' cm⁻¹'); });
+    if (r.carbonyl) notes.push(r.carbonyl.name + 'の C=O の位置の目安 ' + r.carbonyl.wavenumber + ' cm⁻¹');
+    $('msg').textContent = r.smiles + (notes.length ? '　' + notes.join('　') : '');
+    var d = '';
+    for (var j = r.grid.n - 1; j >= 0; j--) {   // 左が高い波数
+      var x = 30 + (4000 - (r.grid.start + r.grid.step * j)) / 3600 * 750, y = 270 - r.absorbance[j] * 240;
+      d += (d ? 'L' : 'M') + x.toFixed(1) + ' ' + y.toFixed(1);
+    }
+    var ticks = [4000, 3000, 2000, 1500, 1000, 500].map(function (t) { var x = 30 + (4000 - t) / 3600 * 750; return '<text x="' + x + '" y="292" font-size="12" text-anchor="middle" fill="#55607a">' + t + '</text>'; }).join('');
+    $('plot').innerHTML = '<path d="' + d + '" fill="none" stroke="#1b5bd0" stroke-width="1.6"/>' + ticks;
+    $('rows').innerHTML = r.peaks.filter(function (p) { return p.relative >= 0.06; }).map(function (p) {
+      return '<tr><td>' + Math.round(p.wavenumber) + '</td><td>' + p.strength + '</td><td>' + esc(p.assignment.slice(0, 2).map(function (a) { return a.label + ' ' + Math.round(100 * a.fraction) + ' %'; }).join('、')) + '</td></tr>';
+    }).join('');
+  }
+  // 簡易のサーバーは同時の読み込みで詰まることがあるので、読み込みは 2 回までやり直す
+  function retry(fn, n) { return fn().catch(function (e) { if (n <= 0) throw e; return new Promise(function (ok) { setTimeout(ok, 600); }).then(function () { return retry(fn, n - 1); }); }); }
+  retry(function () { return window.initRDKitModule({ locateFile: function (f) { return '../../../vendor/rdkit/' + f; } }); }, 2)
+    .then(function (R) { RDKit = R; return retry(function () { return IrSpectrum.load('../weights/'); }, 2); })
+    .then(function (S) { IR = S; $('go').disabled = false; $('go').onclick = run; $('smi').onkeydown = function (e) { if (e.key === 'Enter') run(); }; $('mode').onchange = run; run(); })
+    .catch(function (e) { $('msg').textContent = '読み込めませんでした（' + e.message + '）。HTTP で配って開いているかを確かめる。'; });
+})();
+</script>
+</body>
+</html>

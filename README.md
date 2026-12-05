@@ -6,7 +6,7 @@
 
 予測には誤差の幅を併記していますが、あくまで実験前の目安です。最終的な条件決定や精密な解析は専用ソフトや実測で行ってください。コードは MIT、学習済みの重みは CC BY 4.0 としており、社内利用・商用利用・製品への組み込みも可能です。
 
-*English summary: Lightweight prediction models for everyday lab work (reversed-phase HPLC retention, solubility) that run locally in the browser or Node.js (no server required; the tree models take under 1 ms per prediction). Code is MIT, weights are CC BY 4.0, and all models are trained only on commercially usable, non-share-alike public datasets. Retraining scripts for your own data are included. Documentation is in Japanese.*
+*English summary: Lightweight prediction models for everyday lab work (reversed-phase HPLC retention, solubility, infrared spectra) that run locally in the browser or Node.js (no server required; the tree models take under 1 ms per prediction). Code is MIT, weights are CC BY 4.0, and all models are trained only on commercially usable, non-share-alike public datasets. Retraining scripts for your own data are included. Documentation is in Japanese.*
 
 ## 収録モデル
 
@@ -15,6 +15,7 @@
 | [models/hplc-retention](models/hplc-retention/) | 逆相 HPLC の保持（保持係数・保持時間）。カラム、有機溶媒、組成／グラジエント、pH、温度を指定可能。実測値 1 点での補正にも対応 | 0.1 | 推論コード・重み・検証テスト・実行例・再学習スクリプト |
 | [models/solubility](models/solubility/) | 固体の溶解度（混合溶媒にも対応）。122 溶媒の軽い木のモデル | 0.1 | 推論コード・重み・検証テスト・実行例・再学習スクリプト |
 | [models/solubility-ensemble](models/solubility-ensemble/) | 固体の溶解度の精度を上げた版（主な 14 溶媒、混合溶媒、希釈、実測 3 つまでの換算） | 0.2 | 推論コード・重み・検証テスト・実行例（再学習スクリプトは未同梱） |
+| [models/ir-spectrum](models/ir-spectrum/) | 赤外（IR）スペクトルと帯の帰属。SMILES から 400〜4000 cm⁻¹ のスペクトル（ATR・透過・希薄溶液・気相）と、帯を出す原子 | 0.1 | 推論コード・重み・検証テスト・実行例（再学習スクリプトは未同梱） |
 
 今後もモデルを追加していく予定です。フォルダ構成や呼び出し方は [docs/MODEL_LAYOUT.md](docs/MODEL_LAYOUT.md) に揃えてあるので、1 つ使えれば他も同じ要領で組み込めます。
 
@@ -27,8 +28,11 @@
 - 逆相 HPLC の保持予測：https://gijutsu-himitsu.com/lab/hplc/measure/
 - 溶けるか・混ざるか（立体の画面で、成分を選んで混ぜる）：https://gijutsu-himitsu.com/lab/solubility/check/
 - 溶けるか・混ざるか くわしい版（14 溶媒の見込みと幅、混合溶媒、希釈）：https://gijutsu-himitsu.com/lab/solubility/detail/
+- IR 予測シミュレーター（スペクトルの予測と帯の帰属、実測との重ね合わせ）：https://gijutsu-himitsu.com/lab/ir-predictor/simulate/
 
 ※ 溶解度の 2 つのページは、このリポジトリの [models/solubility-ensemble](models/solubility-ensemble/) と同じ重みと計算です（2026-11-27 の版。成分を名前で探す表は、このリポジトリには入っていません）。
+
+※ IR 予測シミュレーターは、このリポジトリの [models/ir-spectrum](models/ir-spectrum/) と同じ重みと計算です（2026-12-05 の版。分子を名前で探す表と、ページの絵・映像は、このリポジトリには入っていません）。
 
 ※ 体験ページの HPLC の保持予測は、このリポジトリで配布している重みとは別のモデルです。体験ページでは、継承条件付き（CC BY-SA）の公開データも学習に含めた版（GNN を含む）を使っているため、予測値はこのリポジトリの重みと少し異なります。体験ページのモデルは、このリポジトリには含まれていません。
 
