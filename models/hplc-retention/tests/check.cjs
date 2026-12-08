@@ -2,6 +2,7 @@
 //   node tests/check.cjs              （models/hplc-retention/ で実行）
 //   node tests/check.cjs <重みのフォルダ>   （学習し直した重みを確かめる時。照合用の値はそのフォルダの reference_*.json）
 // 合格の目安：lkw の差 1e-4 未満、保持時間の相対差 1e-3 未満、予測の幅の差 1e-4 未満。
+// グラフのモデル（gnn_free.json・gnn_free.bin と、照合用の reference_gnn_free.json がある時だけ）：lkw の差 1e-4 未満。
 'use strict';
 const fs = require('fs'), path = require('path');
 const HERE = path.join(__dirname, '..');
@@ -67,6 +68,25 @@ const read = (p) => JSON.parse(fs.readFileSync(p, 'utf8'));
   }
   console.log('SMILES から作った特徴量とストックの事前計算  lkw の差 ' + dS.toExponential(2) + '  (' + nS + ' 分子)');
   if (!(dS < 1e-6)) ok = false;
+
+  // 6. グラフのモデル（重みのフォルダに gnn_free.* がある時）：JavaScript の推論と PyTorch の予測。記述子も features.js で作って比べる
+  const gp = path.join(REF, 'reference_gnn_free.json');
+  if (fs.existsSync(path.join(W, 'gnn_free.json')) && fs.existsSync(gp)) {
+    const GNN = require(path.join(HERE, 'js', 'gnn_model.js')), CG = require(path.join(HERE, 'js', 'graph_features.js'));
+    const buf = fs.readFileSync(path.join(W, 'gnn_free.bin'));
+    const G = GNN.create(read(path.join(W, 'gnn_free.json')), buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
+    let dG = 0, dG2 = 0, nG = 0;
+    for (const r of read(gp).rows) {
+      const g = CG.fromSmiles(R, r.smiles); if (!g) { ok = false; continue; }
+      dG = Math.max(dG, Math.abs(G.lkw(G.encode(g, r.desc), r.M, r.IF) - r.lkw));
+      const m = R.get_mol(r.smiles); m.remove_hs_in_place(); const f = F.compute(R, m); m.delete();
+      const desc = [].concat(Array.from(f.desc), Array.from(f.groups), Array.from(f.ion).slice(0, 30));   // グラフの枝に入るのは規則ごとの数（30 個）だけ
+      dG2 = Math.max(dG2, Math.abs(G.lkw(G.encode(g, desc), r.M, r.IF) - r.lkw));
+      nG++;
+    }
+    console.log('グラフのモデル  max |JS - PyTorch| lkw = ' + dG.toExponential(2) + '（記述子も JavaScript で作ると ' + dG2.toExponential(2) + '）  (' + nG + ' 行)');
+    if (!(nG > 0 && dG < 1e-4 && dG2 < 1e-4)) ok = false;
+  }
 
   console.log(ok ? '合格' : '不合格');
   process.exit(ok ? 0 : 1);

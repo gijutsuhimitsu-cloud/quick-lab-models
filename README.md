@@ -6,19 +6,23 @@
 
 予測には誤差の幅を併記していますが、あくまで実験前の目安です。最終的な条件決定や精密な解析は専用ソフトや実測で行ってください。コードは MIT、学習済みの重みは CC BY 4.0 としており、社内利用・商用利用・製品への組み込みも可能です。
 
-*English summary: Lightweight prediction models for everyday lab work (reversed-phase HPLC retention, solubility, infrared spectra, TLC-to-flash-column, liquid–liquid extraction and buffer preparation) that run locally in the browser or Node.js (no server required; the tree models take under 1 ms per prediction). Code is MIT, weights are CC BY 4.0, and all models are trained only on commercially usable, non-share-alike public datasets. Retraining scripts for your own data are included. Documentation is in Japanese.*
+*English summary: Lightweight prediction models for everyday lab work (reversed-phase HPLC retention, solubility, infrared spectra, TLC-to-flash-column, liquid–liquid extraction and buffer preparation) that run locally in the browser or Node.js (no server required; the tree models take under 1 ms per prediction). Code is MIT, weights are CC BY 4.0, and all models are trained only on commercially usable, non-share-alike public datasets. Retraining scripts for your own data are included. An NMR shift-prediction and assignment model trained on share-alike data (nmrshiftdb2) lives in the sister repository quick-lab-models-sa. Documentation is in Japanese.*
 
 ## 収録モデル
 
 | モデル | 予測対象 | Version | 内容 |
 |---|---|---|---|
-| [models/hplc-retention](models/hplc-retention/) | 逆相 HPLC の保持（保持係数・保持時間）。カラム、有機溶媒、組成／グラジエント、pH、温度を指定可能。実測値 1 点での補正にも対応 | 0.1 | 推論コード・重み・検証テスト・実行例・再学習スクリプト |
+| [models/hplc-retention](models/hplc-retention/) | 逆相 HPLC の保持（保持係数・保持時間）。カラム、有機溶媒、組成／グラジエント、pH、温度を指定可能。実測値 1〜2 点での補正にも対応。任意で GNN（グラフニューラルネットワーク）の重みも同梱 | 0.2 | 推論コード・重み・検証テスト・実行例・再学習スクリプト（GNN は GPU） |
 | [models/solubility](models/solubility/) | 固体の溶解度（混合溶媒にも対応）。122 溶媒の軽い木のモデル | 0.1 | 推論コード・重み・検証テスト・実行例・再学習スクリプト |
 | [models/solubility-ensemble](models/solubility-ensemble/) | 固体の溶解度の精度を上げた版（主な 14 溶媒、混合溶媒、希釈、実測 3 つまでの換算） | 0.2 | 推論コード・重み・検証テスト・実行例（再学習スクリプトは未同梱） |
 | [models/ir-spectrum](models/ir-spectrum/) | 赤外（IR）スペクトルと帯の帰属。SMILES から 400〜4000 cm⁻¹ のスペクトル（ATR・透過・希薄溶液・気相）と、帯を出す原子 | 0.1 | 推論コード・重み・検証テスト・実行例（再学習スクリプトは未同梱） |
 | [models/tlc-workup](models/tlc-workup/) | TLC → フラッシュカラム・分液・緩衝液。溶媒比と Rf（実測 1〜2 点からの換算）、カラムで帯が出る位置、7 溶媒と水の pH ごとの log D と抽出の割合、緩衝液の秤量と pH・析出の境目 | 0.1 | 計算コード・係数と表・検証テスト・実行例（当てはめの道具は未同梱） |
 
 今後もモデルを追加していく予定です。フォルダ構成や呼び出し方は [docs/MODEL_LAYOUT.md](docs/MODEL_LAYOUT.md) に揃えてあるので、1 つ使えれば他も同じ要領で組み込めます。
+
+### 継承条件付きのデータで学習したモデル（姉妹リポジトリ）
+
+NMR の化学シフトの予測と帰属候補の探索（nmr-assign）は、学習データ（nmrshiftdb2）が継承条件付きのライセンスのため、このリポジトリの「重みは CC BY 4.0」という方針に合いません。そのため姉妹リポジトリ [quick-lab-models-sa](https://github.com/gijutsuhimitsu-cloud/quick-lab-models-sa) に分けて置いています（プログラムは MIT、重みは nmrshiftdb2 Database License）。
 
 ## 試しかた・ローカル環境での利用
 
@@ -56,7 +60,7 @@ HPLC の保持と溶解度の木のモデルは、`train/` ディレクトリに
 
 - `train/own_data/` は `.gitignore` の対象なので、手元のデータがそのままリポジトリに含まれることはありません。
 - 整形済みの公開学習データ（`train/base_data/`）を同梱しており、追加のダウンロードなしで公開重みを再現・再学習できます。
-- 決定木モデルは一般的な PC の CPU で学習できます（目安：HPLC は約 10 分、溶解度は約 3 分）。GPU 環境があれば、HPLC では GNN（グラフニューラルネットワーク）も学習でき、未知化合物に対する予測精度が上がります。
+- 決定木モデルは一般的な PC の CPU で学習できます（目安：HPLC は約 10 分、溶解度は約 3 分）。GPU 環境があれば、HPLC では GNN（グラフニューラルネットワーク）も学習でき、未知化合物に対する予測精度が上がります（同梱の GNN の重みも、この手順で学習したものです）。
 - 手元のデータで再学習した重みを社内だけで使う場合、公開の義務はありません。外部へ配布する場合は、公開データ分の出典表記を残してください。
 
 ## ライセンスとデータ選定の方針
@@ -70,7 +74,7 @@ HPLC の保持と溶解度の木のモデルは、`train/` ディレクトリに
 
 ### 継承条件なし（非 SA）・商用可のデータに限定した理由
 
-公開データセットの中には CC BY-SA（継承）が付いたものもあります。これらを学習に含めると精度はわずかに上がりますが（たとえば HPLC の保持時間誤差は 7.4% から 6.8% に改善）、CC BY-SA の継承義務が学習済みの重みにどこまで及ぶかは法的に明確ではありません。自社データを足して再学習したモデルを製品に組み込んだり社外へ渡したりする場面で扱いにくくなるため、本リポジトリでは学習レコード（保持値・溶解度・構造・化合物名）を **CC BY 4.0 / CC0 / Apache 2.0 のみ** に限定し、非営利限定（NC）や継承付き（SA）のデータは採用していません。
+公開データセットの中には CC BY-SA（継承）が付いたものもあります。これらを学習に含めると精度はわずかに上がりますが（たとえば 0.1 の時点で、HPLC の保持時間誤差は 7.4% から 6.8% に改善）、CC BY-SA の継承義務が学習済みの重みにどこまで及ぶかは法的に明確ではありません。自社データを足して再学習したモデルを製品に組み込んだり社外へ渡したりする場面で扱いにくくなるため、本リポジトリでは学習レコード（保持値・溶解度・構造・化合物名）を **CC BY 4.0 / CC0 / Apache 2.0 のみ** に限定し、非営利限定（NC）や継承付き（SA）のデータは採用していません。
 
 HPLC モデルの METLIN SMRT の測定条件（カラム・グラジエント・流量）は、論文に記載された事実情報を RepoRT 経由で参照しています（詳細は `models/hplc-retention/ATTRIBUTION.md`）。
 

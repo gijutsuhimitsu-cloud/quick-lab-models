@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: MIT
 """学習の表（1 行 = 1 測定）と入力の行列、保持時間 ↔ lkw の変換、分析法ごとの補正。
 
-入力（特徴量の第 4 版、153 個）: 化合物の記述子 41・官能基 56・イオン化の規則ごとの数 30、分析法 16
+入力（特徴量の第 6 版、153 個）: 化合物の記述子 41・官能基 56・イオン化の規則ごとの数 30、分析法 16
 （カラムの性質 H, A, B, C, V, D, logkEB、固定相の種類 7、アセトニトリルの割合、温度）、pH から作るイオン化の量 10。
 生の pH と添加剤は入力に入れない（pH はイオン化の量を通してだけ入る）。イオン化の量には向きの制約（電荷が増えると保持は上がらない）。
+第 5 版から、イオン化の量は、規則の代表の pKa ではなく、置換基で補正した基の表（compound.ion のうしろの 16 個）から計算する。
+第 6 版は規則の抜けを直した版（入力の並びと数は第 4 版と同じ。0.1 の重みは第 4 版）。
 目的変数: 見かけの log kw（lkw）。log10 k = lkw − (a + b·lkw)·φ/(1 + B·φ)。勾配の保持時間からは数値積分で逆算する。
 """
 import json, hashlib
@@ -11,7 +13,7 @@ import numpy as np, pandas as pd
 from scipy.stats import spearmanr
 from . import chromlib2 as c2, ionfeat
 
-FV = 4                                   # 特徴量の版（重みの meta.feature_version）
+FV = 6                                   # 特徴量の版（重みの meta.feature_version）
 HSM_COLS = ["H", "A", "B", "C", "V", "D"]
 PHASES = ["C18", "C8", "Phenyl", "CN", "EP", "F", "short"]
 COND = ["frac_acn", "pH_weak", "temp_C", "add_formic", "add_acetic", "add_tfa", "add_ammonium", "add_basic", "add_phosphate"]
@@ -92,11 +94,13 @@ class Data:
         self.mi = rows["method_id"].map(midx).values.astype(np.int64)
         self.fv = FV
         # 並び: 化合物（記述子 41・官能基 56）、イオン化の規則ごとの数、分析法 16、イオン化の量 10
-        self.IC = np.zeros((len(self.cks), len(ionfeat.rules())), np.float32)
+        nr = len(ionfeat.rules())
+        ICf = np.zeros((len(self.cks), nr + ionfeat.NTAB), np.float32)      # 規則ごとの数 30 ＋ 補正ずみの基の表 16
         for i, c in enumerate(self.cks):
             if comp[c].get("ion_ok", True):
-                self.IC[i] = comp[c]["ion"]
-        pka, typ, perm = ionfeat.groups(self.IC)
+                ICf[i] = ionfeat.with_table(comp[c]["ion"])
+        self.IC, self.IT = ICf[:, :nr], ICf[:, nr:]          # モデルの入力に入るのは IC（30 個）だけ。IT は電荷の計算に使う
+        pka, typ, perm = ionfeat.groups_any(ICf)
         with np.errstate(all="ignore"):
             import warnings
             with warnings.catch_warnings():

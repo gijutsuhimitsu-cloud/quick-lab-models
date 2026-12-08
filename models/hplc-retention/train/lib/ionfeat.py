@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
-"""イオン化の特徴量（特徴量の第 2 版から。いまの重みは第 4 版）。js/retention_model.js の ionFeatures と同じ計算。
+"""イオン化の特徴量（特徴量の第 2 版から。いまの重みは第 6 版）。js/retention_model.js の ionFeatures と同じ計算。
 規則（名前・種類・代表的な pKa）は js/features.js の ION の表から読む（写しを持たない）。
-  入力: 規則ごとの部位の数（化合物ごと）、pH（測定ごと）
+  入力: 規則ごとの部位の数（化合物ごと）、pH（測定ごと）。第 5 版からは、そのうしろに置換基で補正した基の表（pKa 8 個＋種類 8 個）が付く
   出力: [負の電荷, 正の電荷, 正味, 合計, log10(中性の割合), 酸の数, 塩基の数, いちばん強い酸の pKa, いちばん強い塩基の pKa,
          pKa(酸) − pH, pH − pKa(塩基), 正 × 負]
 """
@@ -48,6 +48,32 @@ def groups(counts):
                 v = v + BETA_SHIFT * beta[ix]
             pka[ix, fill[ix]] = v; typ[ix, fill[ix]] = -1 if t == "acid" else 1
             fill[ix] += 1
+    return pka, typ, perm
+
+
+NTAB = 2 * MAX_GROUPS      # 第 5 版：規則ごとの数のうしろに付く、補正ずみの基の表（pKa 8 個＋種類 8 個。js/features.js の ionTable）
+
+
+def with_table(ion):
+    """1 化合物の ion（長さ 30 か 46）→ 長さ 46。表が無い物（古い形）は、規則の pKa のままの表を付ける"""
+    nr = len(rules()); ion = list(ion)
+    if len(ion) == nr + NTAB:
+        return ion
+    assert len(ion) == nr, len(ion)
+    pka, typ, _ = groups(np.array([ion], float))
+    return ion + [float(x) if np.isfinite(x) else 0.0 for x in pka[0]] + [float(x) for x in typ[0]]
+
+
+def groups_any(arr):
+    """arr: (n, 30)（規則の pKa のまま）か (n, 46)（表つき）→ groups と同じ形"""
+    arr = np.asarray(arr, float); nr = len(rules())
+    if arr.shape[1] == nr:
+        return groups(arr)
+    assert arr.shape[1] == nr + NTAB, arr.shape
+    typ = arr[:, nr + MAX_GROUPS:].copy(); pka = np.where(typ != 0, arr[:, nr:nr + MAX_GROUPS], np.nan)
+    perm = np.zeros(len(arr))
+    for j, (nm, t, pk) in enumerate(rules()):
+        if t == "perm+": perm += arr[:, j]
     return pka, typ, perm
 
 

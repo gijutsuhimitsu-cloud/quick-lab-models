@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// グラフのモデルの JavaScript の推論（js/gnn_model.js ＋ graph_features.js ＋ features.js）を、PyTorch の予測と照合する（この写しでは未実行）。
+// グラフのモデルの JavaScript の推論（js/gnn_model.js ＋ graph_features.js ＋ features.js）を、PyTorch の予測と照合する（0.2 の重みでは lkw の差 2.3e-6）。
 //   node train/gpu/check_gnn.cjs <train_teacher.py --export 1 の出力のフォルダ（manifest.json・weights.bin・check.json）>
 //   1. 記述子は Python 側の値を使い、グラフは SMILES から JavaScript で作る → lkw と z の差
 //   2. 記述子も JavaScript（features.js）で作る → 端から端までの差
@@ -30,7 +30,7 @@ const now = () => Number(process.hrtime.bigint()) / 1e6;
     // 端から端まで: 記述子も JavaScript で
     const m = R.get_mol(r.smiles); m.remove_hs_in_place();
     const f = F.compute(R, m); m.delete();
-    const desc = [].concat(Array.from(f.desc), Array.from(f.groups), Array.from(f.ion));
+    const desc = [].concat(Array.from(f.desc), Array.from(f.groups), Array.from(f.ion).slice(0, 30));      // グラフの枝に入るのは規則ごとの数（30 個）だけ（第 5 版から f.ion のうしろに基の表 16 個が付く）
     for (let i = 0; i < desc.length; i++) { const a = desc[i], b = r.desc[i]; if (isFinite(a) && isFinite(b)) dd = Math.max(dd, Math.abs(a - b) / (1 + Math.abs(b))); }
     const p2 = M.lkw(M.encode(g, desc), r.M, r.IF);
     d2 = Math.max(d2, Math.abs(p2 - r.lkw));

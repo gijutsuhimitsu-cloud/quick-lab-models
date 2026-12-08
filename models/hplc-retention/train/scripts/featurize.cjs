@@ -3,7 +3,7 @@
 // 学習の特徴量とページの特徴量が食い違わないように、特徴量の計算はこの 1 本だけにしてある。
 //   node featurize.cjs tsv <in.tsv> <out.jsonl>            1 列目 id、2 列目 SMILES（見出し行なし）
 //   node featurize.cjs sdf <in.sdf> <out.jsonl> <タグ名>     id は SD ファイルのそのタグの値（SMRT は PUBCHEM_COMPOUND_CID）
-// 出力の 1 行: { id, ok, smiles, inchikey, d: 記述子 41（小数 4 桁）, g: 官能基 56, fp: 512 ビットの指紋（16 進）, ion: イオン化の規則 30 }
+// 出力の 1 行: { id, ok, smiles, inchikey, d: 記述子 41（小数 4 桁）, g: 官能基 56, fp: 512 ビットの指紋（16 進）, ion: イオン化の規則 30 ＋ 基の表 16（0.2 から）}
 'use strict';
 const fs = require('fs');
 const path = require('path');

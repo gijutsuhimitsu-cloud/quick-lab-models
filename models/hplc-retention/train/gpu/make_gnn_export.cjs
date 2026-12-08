@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// グラフのモデルを、ページ用の重みのフォルダに置く（この写しでは未実行。GPU で作った重みがまだ無いため）。
+// グラフのモデルを、ページ用の重みのフォルダに置く。
 //   node train/gpu/make_gnn_export.cjs <train_teacher.py --export 1 の出力のフォルダ> <重みのフォルダ（train/out/<名前>/weights）>
 //   1. gnn_free.json（並びと正規化の定数）・gnn_free.bin（重み、float32）・gnn_free_weights.json（同じ重みの base64。.bin を置けない所用）
 //   2. ストックの化合物の z（分子ごとの表現）の事前計算 stock_z_free.json（ストックだけなら RDKit を読まずに使える）

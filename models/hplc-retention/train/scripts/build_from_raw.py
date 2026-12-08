@@ -11,8 +11,13 @@
   <raw>/zhang2024_scidb/Dataset NN.xlsx（学習に使うのは下の ZHANG_COLUMN にある番号。Dataset 10 は評価専用なので読まない）
 カラムは、製品名ではなく weights/columns.json の id（HSM2 データベースの番号）で対応づけてある（下の表）。
 同梱の表（こちらで作った物）はそのまま使う: names_manual.tsv・names_weber.tsv（名前 → 構造）、names_exclude.tsv、retention_form.json。
+0.2（版 K）から、Wiczling グループの行の掃除（同定できない 10 化合物、物理的に一貫しない行。下の WZ_DROP_METID と clean_wiczling）を入れた。
+掃除の判定に使うイオン化の規則の数は、公開の重みを作った時（2026-11-29）の物で、いまの js/features.js（規則 6.4）とは一部の化合物で違う。
+そのため既定では、同梱の base_data/wiczling_removed.csv.gz（その時に外した行の一覧）で外す（同梱の rows.csv.gz と同じ行になる）。
+--reclean を付けると、いまの規則で判定し直す（外す行が少し変わる。違いの数を表示する）。
+順番だけに使う出所（rank_methods.csv・rank_rows.csv.gz・rank_massbank_records.csv.gz。MassBank・USGS）は、この道具では作らない（同梱の物をそのまま写す）。
 """
-import os, sys, re, json, glob, argparse, shutil
+import os, sys, re, json, glob, argparse, shutil, collections
 import numpy as np, pandas as pd
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
@@ -51,6 +56,114 @@ SMRT_METHOD = dict(length_mm=50, id_mm=2.1, particle_um=1.8, temp_C=np.nan, flow
                    gradient=json.dumps([[0, 0.05], [3, 0.05], [5, 0.5], [20, 0.85], [23, 0.85]]), isocratic_phi=np.nan)
 
 
+# ---- Wiczling グループの行の掃除（0.2 から）----
+# 同じ質量の別の山・背景のイオン・雑音を拾った行が、C18 以外のカラムの予測を崩していた。
+# 1) 同定できない化合物は、全部のカラムで外す（METID。OSF の表の化合物の番号）
+WZ_DROP_METID = {
+    28: "naphthalene: ESI でほとんどイオン化せず、死時間すぐあとの背景のイオン（同じ m/z）を拾っている",
+    294: "resorcinol: 1 回の実験に高さ 2,000〜3,500 の雑音の山が 3〜5 本",
+    87: "bretylium tosylate（負イオン）: 検出したのはトシル酸の陰イオンで、構造（ブレチリウム）と合わない",
+    194: "名前と構造が合わない", 289: "名前と構造が合わない", 301: "名前と構造が合わない",
+    # C18・アセトニトリル・pH 3.5 以下で、ほかの出所の実測とのずれが、ふつうのずれ（+0.28）から 1 以上（イオン化する物は 1.5 以上）外れる。
+    # どのカラムでも同じように外れるので一貫性の検査に掛からない＝同定の誤り
+    3: "benzophenone: Weber の C18 3.37 に対して 1.50（山が 2 つに分かれる）",
+    184: "butylparaben: Weber の C18 2.91 に対して 1.82（エチルパラベンより弱く出る）",
+    29: "propylparaben: Weber の C18 2.48 に対して 1.63",
+    199: "fluconazole: ほかの公開データの C18 1.06 に対して 3.32",
+}
+# 5) の上限の線: Wiczling 以外の公開データで、logP の帯ごとの見かけの lkw の 99.5% 点に合わせた
+LOGP_BOUND = (1.39, 5.01, 1.0)        # lkw > 傾き × logP + 切片 + 余裕 は、逆相では物理的にありえない強さ（イオン化すると保持は下がるので酸・塩基にも使える）
+
+
+def clean_wiczling(R, md, comp):
+    """Wiczling の行（method_id が wz_ で始まる）のうち、物理的に一貫しない物を外す。R: 測定の表、md: 分析法の表、comp: {ck: 特徴量（ion は規則の数 30 が先頭）}
+      2) 同じ化合物・カラム・溶媒・pH・温度で、勾配時間（30・90・270 分）だけ違う行の見かけの lkw がそろわない（中央値から 0.7 超。2 行なら 0.5 超）
+      3) 95% 以上中性の行は、pH・勾配時間によらず同じ lkw のはず（化合物・カラム・溶媒・温度の組で 4 行以上、中央値から 0.7 超）
+      4) 中性で疎水的（logP > 2）なのに、勾配が届く前（初めの有機溶媒の割合のまま）に出る
+      5) 疎水性（logP）から見てありえないほど強い保持（LOGP_BOUND）
+      6) 酸だけを持つ化合物で、pH を上げた時の lkw の動きがイオン化の向きと合わない系列が半分以上（その化合物の Wiczling の行を全部外す）
+    戻り値: (残す行, 外した行の表〈method_id, ck, rt_min, reason〉)"""
+    from lib import chromlib2 as c2, ionfeat
+    mrow = md.set_index("method_id")
+    isw = R["method_id"].str.startswith("wz_").values
+    w = R[isw].copy().reset_index()
+    y = np.full(len(w), np.nan)
+    for mid, ix in w.groupby("method_id").indices.items():
+        m = mrow.loc[mid]
+        par = c2.PAR["acn" if m["frac_acn"] >= 0.5 else "meoh"]
+        y[ix] = c2.lkw_from_gradient(w["rt_min"].values[ix], m["t0_min"], json.loads(m["gradient"]), par, 0.0, n=800, iters=40)
+    w["y"] = y
+    for k in ("column_id", "frac_acn", "pH_weak", "temp_C"):
+        w[k] = w["method_id"].map(mrow[k])
+    td = w["method_id"].map(lambda m: json.loads(mrow.loc[m, "gradient"])[0][0]).values
+    nr = len(ionfeat.rules())
+    Cn = np.array([list(comp[c]["ion"])[:nr] for c in w["ck"]], float)      # 掃除は規則の代表の pKa のまま（補正ずみの表は使わない）
+    pka, typ, perm = ionfeat.groups(Cn)
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        F = ionfeat.features(pka, typ, perm, w["pH_weak"].values.astype(float), ionfeat.CAP_NO_GROUP)
+    neu = F[:, ionfeat.NAMES.index("ion_logneutral")] > np.log10(0.95)
+    lp = w["ck"].map(lambda c: comp[c]["d"][23]).values.astype(float)      # CrippenClogP
+    g = w.groupby(["ck", "column_id", "frac_acn", "pH_weak", "temp_C"])["y"]
+    n2 = g.transform("size").values
+    dev2 = (w["y"] - g.transform("median")).abs().values
+    f2 = ((n2 >= 3) & (dev2 > 0.7)) | ((n2 == 2) & (dev2 > 0.5))
+    n3 = np.zeros(len(w)); dev3 = np.zeros(len(w))
+    wn = w[neu]
+    g3 = wn.groupby(["ck", "column_id", "frac_acn", "temp_C"])["y"]
+    n3[neu] = g3.transform("size").values
+    dev3[neu] = (wn["y"] - g3.transform("median")).abs().values
+    f3 = neu & (n3 >= 4) & (dev3 > 0.7)
+    f4 = neu & (lp > 2) & (w["rt_min"].values < td)
+    b, a, mg = LOGP_BOUND
+    f5 = w["y"].values > b * lp + a + mg
+    # 6) 系列＝化合物 × カラム × 溶媒、pH の水準ごとの中央値。2)〜5) で残った行で見る
+    #   6a: 水準が 3 つ以上あり、pH を上げたのに 0.7 より大きく上がる対がある
+    #   6b: いちばん低い pKa が 5.5 以下で、pKa+2〜pKa+5 の水準の中央値が、pKa−1 以下の水準の中央値から 0.3 も下がらない
+    R6 = ionfeat.rules()
+    k6 = [str(r[1]) for r in R6]
+    a6 = np.array([k == "acid" for k in k6]); o6 = np.array([k not in ("acid", "mod") for k in k6])
+    p6 = np.array([float(r[2]) for r in R6])
+    acid_only = (Cn[:, a6].sum(1) > 0) & (Cn[:, o6].sum(1) == 0)
+    pk6 = np.where(Cn[:, a6] > 0, p6[a6][None, :], np.inf).min(1)
+    keep5 = ~(f2 | f3 | f4 | f5)
+    w6 = w[keep5 & acid_only].assign(pk=pk6[keep5 & acid_only])
+    cnt = {}
+    for (ck, _, _), g6 in w6.groupby(["ck", "column_id", "frac_acn"]):
+        lv = g6.groupby(g6["pH_weak"].round(1))["y"].median().sort_index()
+        v, ph, pk = lv.values, lv.index.values, float(g6["pk"].iloc[0])
+        c6 = cnt.setdefault(ck, [0, 0, 0, 0])
+        if len(v) >= 3:
+            c6[0] += 1
+            c6[1] += max(v[j] - v[i] for i in range(len(v)) for j in range(i + 1, len(v))) > 0.7
+        ne, io_ = v[ph <= pk - 1.0], v[(ph >= pk + 2.0) & (ph <= pk + 5.0)]
+        if pk <= 5.5 and len(ne) and len(io_):
+            c6[2] += 1
+            c6[3] += (np.median(ne) - np.median(io_)) < 0.3
+    bad6 = {ck for ck, (an, ab, bn, bb) in cnt.items() if (an > 0 and ab / an >= 0.5) or (bn >= 2 and bb / bn >= 0.5)}
+    f6 = keep5 & w["ck"].isin(bad6).values
+    bad = f2 | f3 | f4 | f5 | f6
+    rem = w[bad][["method_id", "ck", "rt_min"]].copy()
+    rem["reason"] = ["".join(t for t, f in zip(("2", "3", "4", "5", "6"), (f2[i], f3[i], f4[i], f5[i], f6[i])) if f) for i in np.where(bad)[0]]
+    C.log("Wiczling の掃除: 行 %d のうち %d を外した（2) %d・3) %d・4) %d・5) %d・6) %d、6) の化合物 %d）" % (len(w), bad.sum(), f2.sum(), f3.sum(), f4.sum(), f5.sum(), f6.sum(), len(bad6)))
+    return R.drop(index=w["index"].values[bad]).reset_index(drop=True), rem.reset_index(drop=True)
+
+
+def drop_listed(R, rem):
+    """同梱の一覧（method_id, ck, rt_min）の行を外す。同じ組が 2 行ある時は、一覧の行の数だけ外す"""
+    key = lambda t: list(zip(t["method_id"], t["ck"], [repr(float(x)) for x in t["rt_min"]]))
+    need = collections.Counter(key(rem))
+    keep = np.ones(len(R), bool)
+    for i, k in enumerate(key(R)):
+        if need.get(k, 0) > 0:
+            need[k] -= 1; keep[i] = False
+    left = sum(need.values())
+    if left:
+        raise SystemExit("wiczling_removed.csv.gz の %d 行が、作った表に見つからない（元のファイルの版が違うかもしれない）" % left)
+    return R[keep].reset_index(drop=True)
+
+
 def phase_norm(p):
     p = str(p).strip()
     if p in ("C18", "C30", "C28"):
@@ -87,6 +200,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--raw", required=True)
     ap.add_argument("--out", default=os.path.join(C.WORK, "base_from_raw"))
+    ap.add_argument("--reclean", action="store_true", help="Wiczling の掃除を、いまの js/features.js の規則で判定し直す（既定は同梱の一覧で外す）")
     A = ap.parse_args()
     RAW, OUT = os.path.abspath(A.raw), os.path.abspath(A.out)
     work = os.path.join(OUT, "_features")
@@ -236,6 +350,8 @@ def main():
                        add_formic=0, add_acetic=0, add_tfa=0, add_ammonium=int(buf != "bicarb"), add_basic=int(buf == "bicarb"), add_phosphate=0,
                        gradient=json.dumps([[float(r0["td"]), float(r0["fio"])], [float(r0["td"] + r0["tg"]), float(r0["fik"])]]), isocratic_phi=np.nan, fixed_cal=1)
             for metid, rt in zip(s["METID"], s["RT"] - r0["te"]):
+                if int(metid) in WZ_DROP_METID:                              # 1) 同定できない化合物（0.2 から）
+                    continue
                 r = f_wz.get(str(int(metid)))
                 if r is not None:
                     rows.append((mid, reg(r), float(rt), np.nan))
@@ -286,18 +402,45 @@ def main():
              "t0_min", "pH_weak", "frac_acn", "add_formic", "add_acetic", "add_tfa", "add_ammonium", "add_basic", "add_phosphate", "gradient", "isocratic_phi", "fixed_cal", "exclude", "note"]
     pd.DataFrame(methods)[order].to_csv(os.path.join(OUT, "methods.csv"), index=False, encoding="utf-8", lineterminator="\n")
     R = pd.DataFrame(rows, columns=["method_id", "ck", "rt_min", "logk_iso"])
+    pre = sorted(set(R["ck"]))
+    # イオン化の規則の数と補正ずみの基の表は、標準の SMILES から数え直す（公開の重みを作った時と同じ。SD ファイルの構造から数えると、2 化合物で 1 つずれる）
+    C.log("イオン化の規則の数と基の表を、標準の SMILES から数え直す")
+    f_can = featurize("canonical", [(ck, comp[ck]["smiles"]) for ck in pre], work)
+    for ck in pre:
+        comp[ck] = dict(comp[ck], ion=f_can[ck]["ion"])
+    # Wiczling の掃除（0.2 から）
+    from lib import table as TB
+    TB.load_par()
+    mdf = pd.DataFrame(methods)
+    _, rem_new = clean_wiczling(R, mdf, comp)
+    p_rem = os.path.join(C.BASE, "wiczling_removed.csv.gz")
+    rem_old = pd.read_csv(p_rem, float_precision="round_trip", dtype={"method_id": str, "ck": str}) if os.path.exists(p_rem) else None
+    if rem_old is not None:
+        ko = collections.Counter(zip(rem_old["method_id"], rem_old["ck"], rem_old["rt_min"].map(repr)))
+        kn = collections.Counter(zip(rem_new["method_id"], rem_new["ck"], rem_new["rt_min"].map(repr)))
+        C.log("掃除の判定: 同梱の一覧 %d 行、いまの規則 %d 行（一覧だけ %d・いまの規則だけ %d）" % (sum(ko.values()), sum(kn.values()), sum((ko - kn).values()), sum((kn - ko).values())))
+    if A.reclean or rem_old is None:
+        R, rem = clean_wiczling(R, mdf, comp)
+    else:
+        R, rem = drop_listed(R, rem_old), rem_old
+    rem.to_csv(os.path.join(OUT, "wiczling_removed.csv.gz"), index=False, encoding="utf-8", lineterminator="\n", compression=dict(method="gzip", mtime=0))
     R.to_csv(os.path.join(OUT, "rows.csv.gz"), index=False, encoding="utf-8", lineterminator="\n", compression=dict(method="gzip", mtime=0))
     used = sorted(set(R["ck"]))
-    # イオン化の規則の数は、標準の SMILES から数え直す（公開の重みを作った時と同じ。SD ファイルの構造から数えると、2 化合物で 1 つずれる）
-    C.log("イオン化の規則の数を、標準の SMILES から数え直す")
-    f_can = featurize("canonical", [(ck, comp[ck]["smiles"]) for ck in used], work)
-    for ck in used:
-        comp[ck] = dict(comp[ck], ion=f_can[ck]["ion"])
+    from lib.table import ION_TAB
+    # 順番だけに使う出所の化合物（同梱の rank_rows.csv.gz）も、化合物の表に入れる（同梱の compounds.csv.gz から写す）
+    p_rr, su = os.path.join(C.BASE, "rank_rows.csv.gz"), set(used)
+    rk = [ck for ck in sorted(set(pd.read_csv(p_rr, dtype={"ck": str})["ck"])) if ck not in su] if os.path.exists(p_rr) else []
     T = pd.DataFrame([[ck, comp[ck]["smiles"]] + comp[ck]["d"] + comp[ck]["g"] + comp[ck]["ion"] + [1, comp[ck]["fp"]] for ck in used],
-                     columns=["ck", "smiles"] + ["d_" + x for x in desc] + ["g_" + x for x in grp] + ["ion_" + x for x in ion] + ["ion_ok", "fp"])
+                     columns=["ck", "smiles"] + ["d_" + x for x in desc] + ["g_" + x for x in grp] + ["ion_" + x for x in list(ion) + ION_TAB] + ["ion_ok", "fp"])
+    if rk:
+        B0 = pd.read_csv(os.path.join(C.BASE, "compounds.csv.gz"), float_precision="round_trip", dtype={"ck": str, "smiles": str, "fp": str}, keep_default_na=False)
+        T = pd.concat([T, B0[B0["ck"].isin(rk)]], ignore_index=True).sort_values("ck", kind="stable").reset_index(drop=True)
+    for f in ["rank_methods.csv", "rank_rows.csv.gz", "rank_massbank_records.csv.gz"]:
+        if os.path.exists(os.path.join(C.BASE, f)):
+            shutil.copyfile(os.path.join(C.BASE, f), os.path.join(OUT, f))
     T.to_csv(os.path.join(OUT, "compounds.csv.gz"), index=False, encoding="utf-8", lineterminator="\n", compression=dict(method="gzip", mtime=0))
     st = [[nm, r["smiles"], r["inchikey"]] + r["d"] + r["g"] + r["ion"] for nm, r in f_man.items() if nm not in ("arginie", "p-nitrophenol")]
-    pd.DataFrame(st, columns=["name", "smiles", "inchikey"] + ["d_" + x for x in desc] + ["g_" + x for x in grp] + ["ion_" + x for x in ion]).to_csv(
+    pd.DataFrame(st, columns=["name", "smiles", "inchikey"] + ["d_" + x for x in desc] + ["g_" + x for x in grp] + ["ion_" + x for x in list(ion) + ION_TAB]).to_csv(
         os.path.join(OUT, "stock.csv"), index=False, encoding="utf-8", lineterminator="\n")
     # 名前の索引の材料（出所の表の名前と構造のまま）
     nm = [(n, s, "stock") for n, s in zip(man["name"], man["smiles"])] + [(n, s, "weber") for n, s in zip(web["name"], web["smiles"])]
@@ -319,7 +462,7 @@ def main():
                                                                 compression=dict(method="gzip", mtime=0))
     for f in ["names_manual.tsv", "names_weber.tsv", "names_exclude.tsv", "retention_form.json"]:
         shutil.copyfile(os.path.join(C.BASE, f), os.path.join(OUT, f))
-    C.log("できた: 分析法 %d、測定 %d、化合物 %d → %s" % (len(methods), len(R), len(used), OUT))
+    C.log("できた: 分析法 %d、測定 %d、化合物 %d（うち順番だけの出所の化合物 %d）→ %s" % (len(methods), len(R), len(T), len(rk), OUT))
 
 
 if __name__ == "__main__":

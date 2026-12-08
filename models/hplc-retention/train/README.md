@@ -80,19 +80,22 @@ python train\run.py
 
 ## 公開の重みの再現
 
-基礎データだけで `python train/run.py` を実行すると、最後に `scripts/compare_shipped.cjs` が `weights/` と比べます。この道具を作った PC（numpy 2.4.6・scikit-learn 1.9.0）では、5 つのファイルとも **1 バイトも違わない物** ができました。別の版の scikit-learn では、木のしきい値の選び方がわずかに変わることがあります。その時も、照合用の値との差（lkw）が 1e-4 未満なら、実用上は同じです（公開の重みそのものでも、葉の値を小数 6 桁に丸めているので、Python との差は 2e-5 程度あります）。
+基礎データだけで `python train/run.py` を実行すると、最後に `scripts/compare_shipped.cjs` が `weights/` と比べます。この道具を作った PC（numpy 2.4.6・scikit-learn 1.9.0）では、0.2 の 5 つのファイルとも **1 バイトも違わない物** ができました（`weights/` の 5 つと、`tests/` の照合用の値 2 つ。2026-12-08。この重みは、元の非公開の作業で作った物とも、`meta.release` の 1 項目のほかは同じ）。別の版の scikit-learn では、木のしきい値の選び方がわずかに変わることがあります。その時も、照合用の値との差（lkw）が 1e-4 未満なら、実用上は同じです（公開の重みそのものでも、葉の値を小数 6 桁に丸めているので、Python との差は 2e-5 程度あります）。
 
 ## 評価の道具（任意）
 
-- `scripts/eval_external.py <フォルダ> [--weights <重みのフォルダ>] [--cal train/work/free/calibration.json]`：学習し直さずに、自社のデータの形のフォルダで評価する。例：`python train/scripts/eval_external.py train/examples/zhang_dataset10`（公開の重みで、全部の化合物 4.5%、学習に使っていない化合物 7.7%）。
+- `scripts/eval_external.py <フォルダ> [--weights <重みのフォルダ>] [--cal train/work/free/calibration.json]`：学習し直さずに、自社のデータの形のフォルダで評価する。例：`python train/scripts/eval_external.py train/examples/zhang_dataset10`（0.2 の公開の重みで、全部の化合物 4.3%、学習に使っていない化合物 6.6%）。**メタノールの行は、学習の時と同じ定数（`base_data/retention_form.json`）で計算する**ので、ページ（`js/retention_model.js`、2026-12-05 からメタノールをアセトニトリルとして木に入れ、別の定数で保持係数に直す）の予測とは合いません。
 - `scripts/eval_columns.py [名前] [--strict] [--trees N]`：勾配の分析法をカラムで 5 つに分け、1 組ずつ外して学習し直す。`--strict` は、同じカラムの行をすべての出所（等組成・HSM2 の再構成・SMRT も）から外す。分け方は一般名のカラムの番号で決めるので、以前の非公開の作業の数字とは少し違います。
-- `scripts/fit_calibration.py [名前]`：ページの「測定値 1 点で合わせ直す」（`retention_model.js` の `calibrate`）の規則の係数を、木のモデルの交差検証の外れから当てはめ直す。結果は `train/out/<名前>/calibration_rule.json`・`.md`。ページで使うには、`uncertainty_free.json` の `meta.calibration` に `{w0, col, solv, floor, tau}` を入れます（`retention_model.js` が読みます。無ければ既定の値）。
+- `scripts/fit_calibration.py [名前]`：ページの「測定値 1 点で合わせ直す」（`retention_model.js` の `calibrate`）の規則の係数を、木のモデルの交差検証の外れから当てはめ直す。結果は `train/out/<名前>/calibration_rule.json`・`.md`。ページで使うには、`uncertainty_free.json` の `meta.calibration` に `{w0, col, solv, floor, tau}` を入れます（`retention_model.js` が読みます。無ければ既定の値。0.2 の既定の値はサイトのページと同じで、元の作業のグラフのモデルの交差検証から決めた物。`../MODEL_CARD.md`）。
 
 - `scripts/fit_form.py`：保持の式の定数（アセトニトリルは Weber らの等組成の実測、メタノールは Wiczling グループの勾配時間を変えた測定）を、基礎データから当てはめ直して、同梱の `base_data/retention_form.json` と比べる（書き換えない。使う時は入れ替えて学習し直す）。
 
 ## 元のデータから作り直す（任意）
 
-同梱の基礎データ（`base_data/`）は、下の 6 つの公開データから作った表です。自分で取得した元のファイルから作り直せます（`scripts/build_from_raw.py`）。この道具を作った PC で、作り直した表と同梱の表は、分析法・測定・化合物・特徴量・名前の表まで同じになりました（`scripts/compare_base_data.py` で確かめられます）。
+同梱の基礎データ（`base_data/`）は、下の 6 つの公開データから作った表です。自分で取得した元のファイルから作り直せます（`scripts/build_from_raw.py`）。この道具を作った PC で、作り直した表と同梱の表（0.2）は、分析法・測定（並びも）・化合物・特徴量・名前の表まで同じになりました（`scripts/compare_base_data.py` で確かめられます。2026-12-08）。
+
+- Wiczling グループの行の掃除（0.2 から）は、既定では同梱の `base_data/wiczling_removed.csv.gz` の一覧のとおりに外します（一覧は元の作業の時点の酸・塩基の規則で決めた物で、同梱の重みを作り直すため）。`--reclean` を付けると、今の `js/features.js` の規則で決め直します（この道具を作った PC では 6,002 行を外し、一覧と同じ行は 5,448）。
+- グラフのモデルだけが使う MassBank・USGS の表（`base_data/rank_*`）は、この道具では作らず、同梱の物を写します。
 
 **取得は手で**（ブラウザで配布元のページを開いて、ライセンスを確かめてから）。自動で取りに行くスクリプトは付けていません（配布元によっては、自動の取得を断っているため）。置き方は `build_from_raw.py` の先頭の説明のとおり。
 
@@ -121,9 +124,10 @@ python train\run.py
 ## 分かっている癖（再現のために、そのままにしてある物）
 
 - HSM2 の表で同じ名前の行が 2 つあるカラムが 1 本あり（`hsm2_739` と `hsm2_681`）、学習ではカラムの性質の値（H〜D・logkEB）に、先の行（`hsm2_681`）の値が入っています（`base_data/methods.csv` の `column_match` が `exact_same_name_first`）。
-- Wiczling グループの元の表で、名前と構造が合わない 4 化合物（METID 194・289・301・87）の行は、学習の表にそのまま入っています（名前の索引からは外してあります）。
+- （0.1 にあった「Wiczling グループの名前と構造が合わない 4 化合物（METID 194・289・301・87）の行が学習に残っている」は、0.2 の掃除で外しました。）
 - SMRT の標準の SMILES には、元の SD ファイル由来の原子の番号（`[CH3:0]` のような `:0`）が付いた物があります。特徴量の計算には影響しません。
-- 同梱の特徴量は、学習の時と同じ値です。標準の SMILES から `featurize.cjs` で計算し直すと、80,988 化合物のうち 42 化合物で記述子の 1 つが 0.0001 だけ違います（元は SD ファイルの構造から計算したため。小数 4 桁の丸めの境目）。
+- 同梱の特徴量は、学習の時と同じ値です。標準の SMILES から `featurize.cjs` で計算し直すと、木の学習の 80,972 化合物のうち 42 化合物で記述子の 1 つが 0.0001 だけ違います（元は SD ファイルの構造から計算したため。小数 4 桁の丸めの境目）。グラフのモデルだけが使う化合物では、2 化合物（`AZFBLLCNOQPJGJ`・`NZCRJKRKKOLAOJ`）の環の記述子が少し違います（元の作業の計算と、橋頭位の原子の数え方が違う）。イオン化の数（46 個）と指紋は、全部の化合物で同じでした。
+- JavaScript との照合用の値（`reference_free.json` の `e2e`）のメタノールの条件は、ページの扱い（アセトニトリルとして木に入れ、`lib/common.py` の `MEOH_COMMON` で保持係数に直す）で作っています。学習・評価の道具の扱いとは違います（上の `eval_external.py` の注意）。
 
 ## ファイル
 
@@ -135,7 +139,7 @@ train/
   requirements.txt Python のパッケージ
   lib/             部品（表・特徴量・保持の式・学習・書き出し）
   scripts/         Node の道具（featurize.cjs・filter_name_index.cjs・compare_shipped.cjs）と、任意の評価・作り直しの道具
-  base_data/       基礎データ（6 つの公開データから作った表）
+  base_data/       基礎データ（6 つの公開データから作った表。グラフのモデルだけが使う MassBank・USGS の表も）
   examples/        自社のデータの形の例（Zhang らの Dataset 10 を書き直した物）
   own_data/        自社のデータの置き場（README.md 以外は .gitignore でリポジトリに入らない）
   gpu/             グラフのモデル（GPU、任意）

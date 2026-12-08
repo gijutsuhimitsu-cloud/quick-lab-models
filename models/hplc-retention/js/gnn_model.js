@@ -59,7 +59,11 @@
       for (i = 0; i < nd; i++) {
         var v = desc[i]; if (v === null || v === undefined || !isFinite(v)) v = 0;
         v = (v < 0 ? -1 : 1) * Math.log(1 + Math.abs(v));
-        x[i] = (v - N.d_mu[i]) / N.d_sd[i];
+        // 2026-11-29：学習で値が 1 つしか無かった列（割る数がほぼ 0）は効かせない。範囲（d_lo・d_hi＝学習の化合物での最小・最大）があれば、そこに留める。
+        // 学習に 1 個も無かった基（例：1H 形のテトラゾール）を持つ分子で、予測が端（−3・14）に張り付くのを防ぐ。
+        var xv = N.d_sd[i] < 1e-4 ? 0 : (v - N.d_mu[i]) / N.d_sd[i];
+        if (N.d_lo && N.d_hi) xv = Math.max(N.d_lo[i], Math.min(N.d_hi[i], xv));
+        x[i] = xv;
       }
       var t1 = new Float32Array(dh), zdv = new Float32Array(dz);
       linear(P.d0w, P.d0b, x, 0, nd, dh, t1, 0, true);

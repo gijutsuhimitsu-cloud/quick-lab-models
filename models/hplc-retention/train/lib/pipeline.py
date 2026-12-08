@@ -108,11 +108,11 @@ def _intify(v):
 
 def stock_compounds():
     """base_data/stock.csv（こちらで作った名前 → 構造の表の 102 種と、その特徴量）"""
-    from .table import feature_names, read_csv
+    from .table import feature_names, read_csv, ION_TAB
     desc, grp, ion = feature_names()
     S = read_csv(os.path.join(C.BASE, "stock.csv"), dtype={"name": str, "smiles": str, "inchikey": str}, keep_default_na=False)
     return [dict(name=r["name"], smiles=r["smiles"], inchikey=r["inchikey"], desc=[_intify(r["d_" + x]) for x in desc],
-                 groups=[int(r["g_" + x]) for x in grp], ion=[int(r["ion_" + x]) for x in ion]) for _, r in S.iterrows()]
+                 groups=[int(r["g_" + x]) for x in grp], ion=[_intify(r["ion_" + x]) for x in list(ion) + ION_TAB]) for _, r in S.iterrows()]      # ion は規則ごとの数 30 ＋ 補正ずみの基の表 16
 
 
 # ---------------------------------------------------------------- 書き出し
@@ -124,7 +124,7 @@ def export(D, model, log, opt):
     mw = XC[[cidx[c] for c in sorted(set(D.rows["ck"][_ok]))], 0]          # 分子量の範囲は、学習に入っている化合物だけから
     _ok2 = _ok & (D.src != "smrt_figshare")                                 # SMRT（分子量 180〜500 に集中）に引きずられないよう、SMRT 以外の範囲と合わせた広い方
     mw2 = XC[[cidx[c] for c in sorted(set(D.rows["ck"][_ok2]))], 0] if _ok2.any() else mw
-    out = dict(meta=dict(name=opt.name, version=2, license=license_text(opt), feature_version=FV,
+    out = dict(meta=dict(name=opt.name, version=2, release=C.RELEASE, license=license_text(opt), feature_version=FV,
                          target="lkw: log10 k = lkw - (a + b*lkw) * phi/(1 + B*phi)", par=c2.PAR,
                          metrics=dict(heldout_compounds=log.get("heldout_compounds"), isocratic=log.get("isocratic_weber_cv_by_compound"))),
                baseline=base, n_comp=int(XC.shape[1]), n_ion=len(ionfeat.rules()),
@@ -134,6 +134,7 @@ def export(D, model, log, opt):
     if opt.own:
         out["meta"]["trained_on"] = dict(base=not opt.own_only, own_rows=int((D.src == "own").sum()), own_weight=opt.own_weight)
     out["meta"]["ion_rules"] = [[n, t, p] for n, t, p in ionfeat.rules()]
+    out["meta"]["ion_table"] = True      # compound.ion のうしろに、補正ずみの基の表（pKa 8 個＋種類 8 個）が付く（第 5 版から）
     out["meta"]["ion_const"] = dict(max_groups=ionfeat.MAX_GROUPS, max_rep=ionfeat.MAX_REP, beta_shift=ionfeat.BETA_SHIFT, ph_default=ionfeat.PH_DEFAULT,
                                     cap_no_group=ionfeat.CAP_NO_GROUP, keep=ionfeat.keep(FV), monotone=ionfeat.signs(FV),
                                     amines=list(ionfeat.AMINES), names=[ionfeat.NAMES[i] for i in ionfeat.keep(FV)])
@@ -175,10 +176,10 @@ def export(D, model, log, opt):
             for cd in conds:
                 mv = {k: c[k] for k in HSM_COLS}; mv["logkEB"] = c["logkEB"]
                 mv.update({"phase_" + p: (1.0 if c["phase"] == p else 0.0) for p in PH})
-                mv.update(frac_acn=(0.0 if cd["organic"] == "meoh" else 1.0), pH_weak=cd.get("pH", np.nan), temp_C=cd.get("tempC", np.nan))
+                mv.update(frac_acn=1.0, pH_weak=cd.get("pH", np.nan), temp_C=cd.get("tempC", np.nan))      # ページと同じく、メタノールもアセトニトリルとして入れる（C.MEOH_COMMON）
                 mv.update({"add_" + a: (1.0 if cd.get("additive", "formic") == a else 0.0) for a in ADDS})
-                v = list(s["desc"]) + list(s["groups"]) + list(s["ion"]) + [mv[n] for n in D.mnames]
-                g3 = ionfeat.groups(np.array([s["ion"]], float))
+                v = list(s["desc"]) + list(s["groups"]) + list(s["ion"])[:len(ionfeat.rules())] + [mv[n] for n in D.mnames]      # 入力に入るのは規則ごとの数 30 個だけ
+                g3 = ionfeat.groups_any(np.array([s["ion"]], float))
                 with np.errstate(all="ignore"):
                     import warnings
                     with warnings.catch_warnings():
@@ -187,7 +188,7 @@ def export(D, model, log, opt):
                 Xe.append(v); e2e.append(dict(stock=si, column=c["id"], cond=cd))
     lk = model.predict(np.array(Xe, np.float32))
     for e, l in zip(e2e, lk):
-        cd = e["cond"]; par = c2.PAR["meoh" if cd["organic"] == "meoh" else "acn"]
+        cd = e["cond"]; par = C.MEOH_COMMON if cd["organic"] == "meoh" else c2.PAR["acn"]
         e["lkw"] = float(l)
         if "gradient" in cd:
             e["tR"] = float(c2.rt_from_lkw(np.array([l]), cd["t0"], cd["gradient"], par, cd.get("dwell", 0.0), n=20000)[0])

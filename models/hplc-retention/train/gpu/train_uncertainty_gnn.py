@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""グラフのモデル用の予測の幅（確かさの目安。この写しでは未実行。GPU の交差検証の結果が要る）。木のモデル用（run.py の予測の幅）と同じ考え方・同じ形。
+"""グラフのモデル用の予測の幅（確かさの目安。GPU の交差検証の結果が要る。0.2 の uncertainty_free_gnn.json はこれで作った）。木のモデル用（run.py の予測の幅）と同じ考え方・同じ形。
   python train/gpu/train_uncertainty_gnn.py <交差検証のモデルの名前（run_gpu_cv.sh の gSD）> <名前（free など）> <データのフォルダ> <runs のフォルダ> <重みのフォルダ>
   - 外れは、交差検証（化合物のかたまりの 4 分割）での「自分を学習に使っていないモデル」の予測と、実測から逆算した lkw の差。
   - その大きさを、ページで作れる 153 個の入力から分位点回帰（木）で当てる。幅のモデル自身も同じ 4 分割で作り、分割の外で 68%・90% が入るように倍率を決める。
@@ -26,6 +26,13 @@ for k in range(NF):
 oof = np.clip(oof, -3.0, 14.0)
 # 打ち切りの行（教師が上限・下限）は、外れの大きさが分からないので使わない
 tr = R["in_" + GROUP] & np.isfinite(YR) & np.isfinite(oof) & (YR < meta["y_ceil"] - 1e-6) & (YR > meta["y_floor"] + 1e-6)
+# 順番だけに使った出所（MassBank・USGS）の行は、lkw そのものには合わせていないので、外れの大きさを数えない（0.2 から）。
+# 既定は meta.json の rank_src。環境変数 CHROM_UNC_DROP_SRC（カンマ区切り）で変えられる
+_env = os.environ.get("CHROM_UNC_DROP_SRC")
+DROP = [s for s in (_env.split(",") if _env is not None else meta.get("rank_src", [])) if s and s in meta["sources"]]
+if DROP:
+    tr &= ~np.isin(src, [meta["sources"].index(s) for s in DROP])
+    print("外した出所", DROP, "| 残りの行", int(tr.sum()), flush=True)
 res = np.abs(YR - oof)
 w = R["w"]
 

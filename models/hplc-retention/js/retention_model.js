@@ -26,12 +26,13 @@
 //     var c = P.calibrate(compound, columnId, cond, { tR: 分 });      // 等組成なら { k: 保持係数 } でもよい。cond は測った時の条件
 //       戻り値 { ok, dlkw（実測 − 予測。lkw の単位）, lkwMeasured, lkwPredicted, ratio90（|dlkw| ÷ 90% の幅。1 を大きく超えたら入力の間違いを疑う）, reason（ok が false の時） }
 //       compound.cal に 1 件足される（何件でも足せる。予測の時は、当てる条件にいちばん近い 1 件を使う）。消すのは P.clearCalibration(compound)。
-//     そのあとの predictRetention は、lkw に w·dlkw を足す。w は 0〜0.85 で、測った条件と当てる条件が近いほど大きい
-//       （同じカラム・同じ有機溶媒・同じイオン化の状態で 0.85。カラムが別なら ×0.89、有機溶媒が別なら ×0.73、イオン化の状態が違えば ×0.70 まで下がる）。
+//     そのあとの predictRetention は、lkw に w·dlkw を足す。w は 0〜0.87 で、測った条件と当てる条件が近いほど大きい
+//       （同じカラム・同じ有機溶媒・同じイオン化の状態で 0.87。カラムが別なら ×0.88、有機溶媒が別なら ×0.72、イオン化の状態が違えば ×0.68 まで下がる）。
 //     戻り値に calibration: { w, dlkw, shift（実際に足した量）, lkwRaw（合わせ直す前の lkw）, point（使った測定の番号） } が付き、予測の幅は sqrt(1 − w²) 倍に狭くなる。
 //     cond.calibrate を false にすると、その 1 回だけ合わせ直しを使わない（比べたい時用）。
-//     係数は、公開の重みと同じ学習データ（継承のないデータだけ）での交差検証の予測から決めた（train/scripts/fit_calibration.py）。
-//     uncertainty の meta.calibration があれば、そちらを使う（自社データで学習し直して当て直した時用）。
+//     2 点（2026-11-30）: 電荷の状態がはっきり違う 2 点（イオンでない形で 1 点・ほぼ全部イオンで 1 点）があると、そのあいだの条件では 2 点のずれを電荷の割合でつなぐ
+//     （calibration に point2・lambda が付く。幅は 1 点の時のまま）。2 点目を測る pH は P.suggestSecondPoint(compound, { pHmin, pHmax }) が返す。
+//     係数は、元の非公開の作業の交差検証の予測で決めた。
 //
 // 保持の式（model.meta.par に定数 a, b, B。有機溶媒ごと）:
 //   u = phi / (1 + B·phi),  S = a + b·lkw,  log10 k = lkw − S·u
@@ -41,8 +42,8 @@
   var HSM = ['H', 'A', 'B', 'C', 'V', 'D'];
   var PHASES = ['C18', 'C8', 'Phenyl', 'CN', 'EP', 'F', 'short'];
   var ADDS = ['formic', 'acetic', 'tfa', 'ammonium', 'basic', 'phosphate'];
-  // 測定値 1 点での合わせ直しの係数（継承のないデータだけで当て直した値。train/scripts/fit_calibration.py の rounded）
-  var CAL_DEFAULT = { w0: 0.85, col: 0.89, solv: 0.73, floor: 0.70, tau: 0.02 };
+  // 測定値 1 点での合わせ直しの係数（元の非公開の作業の交差検証で決めた値）
+  var CAL_DEFAULT = { w0: 0.87, col: 0.88, solv: 0.72, floor: 0.68, tau: 0.06 };
 
   function evalTrees(model, x) {
     var s = model.baseline, trees = model.trees;
@@ -103,13 +104,19 @@
   // 段数の目安: 換算段高 2.5（粗い目安。学習した値ではない）
   function plates(lengthMm, particleUm) { return lengthMm * 1000 / (2.5 * particleUm); }
 
-  // イオン化の特徴量（学習側の scripts/ionfeat.py と同じ計算）。counts は規則ごとの部位の数。
+  // イオン化の特徴量（学習側の train/lib/ionfeat.py と同じ計算）。counts は規則ごとの部位の数。
   function ionFeatures(meta, counts, pH, raw) {
     var R = meta.ion_rules, K = meta.ion_const, i, rep;
     var ph = (pH === undefined || pH === null || pH !== pH) ? K.ph_default : pH;
     var names = R.map(function (r) { return r[0]; });
     var beta = counts[names.indexOf('amine_beta_hetero')] > 0;
     var pk = [], ty = [], perm = 0;
+    if (meta.ion_table) {
+      // 第 5 版：counts のうしろに、置換基で補正した基の表（pKa が max_groups 個＋種類が max_groups 個）が付いている（features.js の ionTable）
+      if (counts.length !== R.length + 2 * K.max_groups) throw new Error('イオン化の基の表が無い（compound.ion が古い形。features.js の第 5 版で作り直す）');
+      for (i = 0; i < R.length; i++) if (R[i][1] === 'perm+') perm += counts[i] | 0;
+      for (i = 0; i < K.max_groups; i++) { var tt = counts[R.length + K.max_groups + i]; if (tt) { pk.push(+counts[R.length + i]); ty.push(tt < 0 ? -1 : 1); } }
+    } else
     for (i = 0; i < R.length; i++) {
       var t = R[i][1], c = counts[i] | 0;
       if (t === 'perm+') { perm += c; continue; }
@@ -140,7 +147,11 @@
     if (!model.meta || model.meta.version !== 2) throw new Error('係数ファイルの版が合わない（meta.version が 2 の model_*.json が要る）');
     var colById = {};
     columns.columns.forEach(function (c) { colById[c.id] = c; });
-    var nComp = model.n_comp, PAR = model.meta.par;
+    // メタノール（2026-12-05）：水だけの時の保持 log kw はアセトニトリルと共通に置く（モデルにはアセトニトリルとして入れる）。
+    // メタノールの式の定数は、同じ化合物・カラム・pH をアセトニトリルとメタノールの勾配で測った公開データ（Wiczling ら、CC BY 4.0）で決めた。
+    // 前の定数（model.meta.par.meoh）は勾配時間の持ち越しだけで決めた物で、等組成の実測（カルコン 12 種・55〜75 %）で傾きが急すぎ、保持を 2〜3 倍小さく出した。
+    var MEOH_COMMON = { a: 1.6456289074180934, b: 0.7645512294085777, B: 0.013253561261788541 };
+    var nComp = model.n_comp, PAR = { acn: model.meta.par.acn, meoh: MEOH_COMMON }, MEOH_FROM_ACN = true;
     if (unc && (unc.meta.feature_version !== model.meta.feature_version || unc.meta.n_features !== model.n_features || unc.meta.name !== model.meta.name))
       throw new Error('予測の幅の係数ファイルが、モデルの係数ファイルと合わない（同じ版・同じ名前の uncertainty_*.json が要る）');
     var nStruct = model.n_comp + (model.n_ion || 0), nMethod = model.method_features.length;
@@ -153,7 +164,7 @@
     function embed(compound, graph) {
       if (!gnn) throw new Error('グラフのモデルが渡されていない');
       if (!graph) { compound.z = null; return null; }
-      var d = [].concat(Array.prototype.slice.call(compound.desc), Array.prototype.slice.call(compound.groups), Array.prototype.slice.call(compound.ion));
+      var d = [].concat(Array.prototype.slice.call(compound.desc), Array.prototype.slice.call(compound.groups), Array.prototype.slice.call(compound.ion, 0, model.n_ion));      // グラフの枝に入るのは、規則ごとの数（前の n_ion 個）だけ
       compound.z = gnn.encode(graph, d);
       return compound.z;
     }
@@ -165,8 +176,10 @@
       if (k !== nComp) throw new Error('化合物の特徴量の数が合わない: ' + k + ' / ' + nComp);
       var fv2 = model.meta.feature_version >= 2;
       if (fv2) {
-        if (!compound.ion || compound.ion.length !== model.n_ion) throw new Error('イオン化の規則ごとの数（compound.ion）が無い・数が合わない');
-        for (i = 0; i < compound.ion.length; i++) x[k++] = compound.ion[i];
+        var nTab = model.meta.ion_table ? 2 * model.meta.ion_const.max_groups : 0;
+        // 第 5 版の features.js が作った ion（表つき）を、第 4 版までのモデルに渡した時は、前の n_ion 個（規則ごとの数）だけを使う
+        if (!compound.ion || (compound.ion.length !== model.n_ion + nTab && !(nTab === 0 && compound.ion.length > model.n_ion))) throw new Error('イオン化の規則ごとの数（compound.ion）が無い・数が合わない');
+        for (i = 0; i < model.n_ion; i++) x[k++] = compound.ion[i];
       }
       var add = cond.additive || 'formic', MF = model.method_features;
       for (i = 0; i < MF.length; i++) {
@@ -174,7 +187,7 @@
         if (n === 'logkEB') v = col.logkEB;
         else if (HSM.indexOf(n) >= 0) v = col[n];
         else if (n.indexOf('phase_') === 0) v = col.phase === n.substr(6) ? 1 : 0;
-        else if (n === 'frac_acn') v = cond.organic === 'meoh' ? 0 : 1;
+        else if (n === 'frac_acn') v = (cond.organic === 'meoh' && !MEOH_FROM_ACN) ? 0 : 1;
         else if (n === 'pH_weak') v = (cond.pH === undefined || cond.pH === null) ? NaN : cond.pH;
         else if (n === 'temp_C') v = (cond.tempC === undefined || cond.tempC === null) ? NaN : cond.tempC;
         else if (n.indexOf('add_') === 0) v = add === n.substr(4) ? 1 : 0;
@@ -202,36 +215,10 @@
         !!(unc.meta.seen_stock && compound.inchikey && unc.meta.seen_stock.indexOf(String(compound.inchikey).slice(0, 14)) >= 0);
       return { s68: s68, s90: Math.max(s90, s68), seen: !!seen };
     }
-    // 割合は 0〜1（% ではない）。範囲の外や数でない値は、黙って計算せずに止める
-    function fraction(v, what) {
-      var x = +v;
-      if (!(x >= 0 && x <= 1)) throw new Error(what + ' は 0〜1 の割合で書く（50% なら 0.5）: ' + v);
-      return x;
-    }
-    function program(cond) {
-      if (!(cond.gradient && cond.gradient.length)) return [[0, cond.phi === undefined ? 0.5 : fraction(cond.phi, 'phi')]];
-      var prev = 0;
-      return cond.gradient.map(function (p, i) {
-        var t = +p[0];
-        if (!(t >= prev)) throw new Error('gradient の時間は 0 以上で、増える順に書く（' + (i + 1) + ' 点目）: ' + p[0]);
-        prev = t;
-        return [t, fraction(p[1], 'gradient の ' + (i + 1) + ' 点目の割合')];
-      });
-    }
-    // 寸法・流量・時間：書いてなければ既定の値。書いてあれば正の数（遅れ時間 dwell は 0 以上）
-    function positive(v, def, what, zeroOk) {
-      if (v === undefined || v === null || v === '') return def;
-      var x = +v;
-      if (!(isFinite(x) && (zeroOk ? x >= 0 : x > 0))) throw new Error(what + ' は' + (zeroOk ? ' 0 以上' : '正') + 'の数で書く: ' + v);
-      return x;
-    }
     function setup(cond) {
-      if (cond.organic !== undefined && cond.organic !== 'acn' && cond.organic !== 'meoh') throw new Error("organic は 'acn' か 'meoh': " + cond.organic);
-      var L = positive(cond.length_mm, 100, 'length_mm'), id = positive(cond.id_mm, 2.1, 'id_mm'), dp = positive(cond.particle_um, 2.7, 'particle_um'),
-        flow = positive(cond.flow, 0.3, 'flow');
-      positive(cond.dwell, 0, 'dwell', true);
-      var t0 = positive(cond.t0, null, 't0');
-      return { L: L, dp: dp, t0: t0 !== null ? t0 : deadTime(L, id, flow), par: PAR[cond.organic === 'meoh' ? 'meoh' : 'acn'], prog: program(cond) };
+      var L = cond.length_mm || 100, id = cond.id_mm || 2.1, dp = cond.particle_um || 2.7, flow = cond.flow || 0.3;
+      return { L: L, dp: dp, t0: cond.t0 || deadTime(L, id, flow), par: PAR[cond.organic === 'meoh' ? 'meoh' : 'acn'],
+        prog: cond.gradient && cond.gradient.length ? cond.gradient : [[0, cond.phi === undefined ? 0.5 : cond.phi]] };
     }
 
     // ---- 測定値 1 点での合わせ直し ----
@@ -247,14 +234,100 @@
       return true;
     }
     // 合わせ直しの割合 w（測った条件 pt と、当てる条件がどのくらい近いか）
-    function calWeight(compound, col, cond, pt) {
+    function calBase(col, cond, pt) {      // カラムと溶媒の近さだけの割合（電荷の近さは掛けていない）
       var pc = colById[pt.columnId];
       if (!pc) return -1;
       var w = CAL.w0;
       if (!sameColumn(col, pc)) w *= CAL.col;
       if ((cond.organic === 'meoh') !== (pt.cond.organic === 'meoh')) w *= CAL.solv;
+      return w;
+    }
+    function calCharge(dq) { return CAL.floor + (1 - CAL.floor) * Math.exp(-dq / CAL.tau); }
+    function calWeight(compound, col, cond, pt) {
+      var w = calBase(col, cond, pt);
+      if (w < 0) return -1;
       var q = charges(compound, cond), dq = Math.abs(q[0] - pt.q[0]) + Math.abs(q[1] - pt.q[1]);
-      return w * (CAL.floor + (1 - CAL.floor) * Math.exp(-dq / CAL.tau));
+      return w * calCharge(dq);
+    }
+    // 合わせ直した時と使うモデルが違う（z を足した・外した）: その条件の予測を取り直す
+    function calRefresh(compound, pt, used) {
+      if (pt.model === used) return;
+      var rr = rawLkw(compound, colById[pt.columnId], pt.cond);
+      pt.lkwPredicted = rr.lkw; pt.model = rr.used; pt.dlkw = pt.lkwMeasured - rr.lkw;
+    }
+    // 2 点目（2026-11-30）：いちばん近い点 A のほかに、電荷の状態がはっきり違う点 B があり、当てる条件が A から見て B の側にある時は、
+    // lkw のずれを 2 点のあいだで電荷の割合に沿ってつなぐ（中性の形で 1 点・イオンの形で 1 点、のような測り方）。予測の幅は 1 点の時の決まりのまま。
+    // 根拠と数字は元の非公開の作業の記録（2026-11-30）
+    var CAL_SPAN = 0.5;      // 2 点の電荷の差（負と正の電荷の差の絶対値の和）がこれ未満なら、つながない
+    function calInterp(compound, col, cond, ai, used) {
+      var A = compound.cal[ai], q = charges(compound, cond), tx = q[0] - A.q[0], ty = q[1] - A.q[1], bj = -1, bw = -1, bdot = 0, bvv = 1;
+      for (var j = 0; j < compound.cal.length; j++) {
+        if (j === ai) continue;
+        var Bp = compound.cal[j], vx = Bp.q[0] - A.q[0], vy = Bp.q[1] - A.q[1];
+        if (Math.abs(vx) + Math.abs(vy) < CAL_SPAN) continue;
+        var dot = tx * vx + ty * vy;
+        if (!(dot > 0)) continue;
+        var wj = calWeight(compound, col, cond, Bp);
+        if (wj > bw) { bw = wj; bj = j; bdot = dot; bvv = vx * vx + vy * vy; }
+      }
+      if (bj < 0) return null;
+      var B = compound.cal[bj], bA = calBase(col, cond, A), bB = calBase(col, cond, B);
+      if (!(bA > 0) || !(bB > 0)) return null;
+      calRefresh(compound, B, used);
+      var lam = Math.min(1, bdot / bvv);
+      var rx = tx - lam * (B.q[0] - A.q[0]), ry = ty - lam * (B.q[1] - A.q[1]);      // つないだ線から外れている分（両方の基を持つ分子など）
+      var w = (bA + (bB - bA) * lam) * calCharge(Math.abs(rx) + Math.abs(ry));
+      return { point2: bj, lambda: lam, dl: w * (A.dlkw + (B.dlkw - A.dlkw) * lam) };
+    }
+    // 組成の 2 点（2026-12-05 の試作）：同じカラム・同じ溶媒・近い電荷の状態で、有機溶媒の割合が CAL_DPHI 以上違う等組成の 2 点がある時は、
+    // その成分の log kw と傾きを 2 点を両方通るように決める（曲がり B はモデルの値のまま）。返すのは、点 A の予測からの log kw の差 dl と、傾きの定数項の差 dA。
+    // 根拠：公開の等組成表 3 カラム（どれも C18）で、2 点を通すと直線より約 3 倍良い（元の非公開の作業の記録）
+    var CAL_DPHI = 0.095;
+    function isoPoint(pt) {
+      if (!pt.measured || !(pt.measured.k > 0) || (pt.cond.gradient && pt.cond.gradient.length)) return null;
+      var phi = pt.cond.phi === undefined ? 0.5 : pt.cond.phi, par = PAR[pt.cond.organic === 'meoh' ? 'meoh' : 'acn'];
+      return { phi: phi, u: uOf(phi, par.B), y: Math.log(pt.measured.k) / Math.LN10, par: par };
+    }
+    function calPair(compound, ai) {
+      var A = compound.cal[ai], pa = isoPoint(A), ca = colById[A.columnId];
+      if (!pa || !ca) return null;
+      for (var j = 0; j < compound.cal.length; j++) {
+        if (j === ai) continue;
+        var Bp = compound.cal[j], pb = isoPoint(Bp), cb = colById[Bp.columnId];
+        if (!pb || !cb || !sameColumn(ca, cb) || pb.par !== pa.par) continue;
+        if (Math.abs(Bp.q[0] - A.q[0]) + Math.abs(Bp.q[1] - A.q[1]) >= CAL_SPAN) continue;
+        if (Math.abs(pb.phi - pa.phi) < CAL_DPHI) continue;
+        // y = L (1 − b u) − A' u を 2 点で解く
+        var b = pa.par.b, m1 = 1 - b * pa.u, m2 = 1 - b * pb.u, det = -m1 * pb.u + m2 * pa.u;
+        if (Math.abs(det) < 1e-9) continue;
+        var L = (-pa.y * pb.u + pb.y * pa.u) / det, A2 = (m1 * pb.y - m2 * pa.y) / det;
+        if (!(L > -3 && L < 14) || !(A2 + b * L > 0)) continue;      // 傾きが負になる（割合を上げると保持が伸びる）値は使わない
+        return { point2: j, lkw: L, dA: A2 - pa.par.a };
+      }
+      return null;
+    }
+    // 2 点目をどの pH で測るとよいかの案内。1 点目（compound.cal の最初の点）が中性の形の側なら、ほぼ全部イオンになる pH を、イオンの側ならその逆を返す。
+    // 酸だけ・塩基だけを持つ分子の時だけ（基が無い分子は pH で形が変わらないので 2 点目は要らない。両方を持つ分子・永久の電荷は案内しない）。
+    //   opt: { pHmin（既定 2）, pHmax（既定 10） }＝カラムと装置で使える pH の範囲
+    //   返す物: { ok: true, pH, side: 'ion'|'neutral', kind: 'acid'|'base', pKa, firstOnSlope } か { ok: false, reason: 'no_point'|'no_group'|'mixed'|'out_of_range', ... }
+    function suggestSecondPoint(compound, opt) {
+      opt = opt || {};
+      var lo = opt.pHmin === undefined ? 2 : opt.pHmin, hi = opt.pHmax === undefined ? 10 : opt.pHmax;
+      if (!compound.cal || !compound.cal.length) return { ok: false, reason: 'no_point' };
+      if (!(model.meta.feature_version >= 2) || !compound.ion) return { ok: false, reason: 'no_group' };
+      var a = ionFeatures(model.meta, compound.ion, 7, true), na = a[5], nb = a[6];
+      var perm = ionFeatures(model.meta, compound.ion, 30, true)[1] > 0.5;      // pH をいくら上げても残る正の電荷＝永久の電荷
+      if (!na && !nb && !perm) return { ok: false, reason: 'no_group' };
+      if (perm || (na && nb)) return { ok: false, reason: 'mixed' };
+      var acid = na > 0, pK = acid ? a[7] : a[8], p0 = compound.cal[0], q1 = acid ? p0.q[0] : p0.q[1];
+      var side = q1 < 0.5 ? 'ion' : 'neutral';
+      var want = (acid === (side === 'ion')) ? pK + 2 : pK - 2;      // 酸はイオンの側が高い pH、塩基は低い pH
+      var pH = Math.round(Math.max(lo, Math.min(hi, want)) * 10) / 10;
+      var f = ionFeatures(model.meta, compound.ion, pH, true), q2 = acid ? f[0] : f[1];
+      var out = { pH: pH, side: side, kind: acid ? 'acid' : 'base', pKa: pK, firstOnSlope: q1 > 0.1 && q1 < 0.9 };
+      if (side === 'ion' ? q2 < 0.9 : q2 > 0.1) { out.ok = false; out.reason = 'out_of_range'; return out; }
+      out.ok = true;
+      return out;
     }
     function calibrate(compound, columnId, cond, measured) {
       var col = colById[columnId];
@@ -296,12 +369,18 @@
         for (var ci = 0; ci < compound.cal.length; ci++) { var wi = calWeight(compound, col, cond, compound.cal[ci]); if (wi > bw) { bw = wi; bi = ci; } }
         if (bi >= 0 && bw > 0) {
           var pt = compound.cal[bi];
-          if (pt.model !== used) {      // 合わせ直した時と使うモデルが違う（z を足した・外した）: その条件の予測を取り直す
-            var rr = rawLkw(compound, colById[pt.columnId], pt.cond);
-            pt.lkwPredicted = rr.lkw; pt.model = rr.used; pt.dlkw = pt.lkwMeasured - rr.lkw;
-          }
-          lkw = Math.max(-3, Math.min(14, r0.lkw + bw * pt.dlkw));
+          calRefresh(compound, pt, used);
+          var pair = compound.cal.length > 1 && (cond.organic === 'meoh') === (pt.cond.organic === 'meoh') ? calPair(compound, bi) : null;
+          var two = !pair && compound.cal.length > 1 ? calInterp(compound, col, cond, bi, used) : null;
+          if (pair) {      // 組成の 2 点：同じカラム・同じ電荷の状態では 2 点をそのまま通す（割合 1）。カラム・電荷が違う条件へは、1 点の時と同じ比で弱める
+            var wp = Math.min(1, bw / CAL.w0), par2 = {}, pk;
+            for (pk in par) par2[pk] = par[pk];
+            par2.a = par.a + wp * pair.dA; par = par2;
+            lkw = Math.max(-3, Math.min(14, r0.lkw + wp * (pair.lkw - pt.lkwPredicted)));
+          } else lkw = Math.max(-3, Math.min(14, r0.lkw + (two ? two.dl : bw * pt.dlkw)));
           calInfo = { w: bw, dlkw: pt.dlkw, shift: lkw - r0.lkw, lkwRaw: r0.lkw, point: bi };
+          if (two) { calInfo.point2 = two.point2; calInfo.lambda = two.lambda; }
+          if (pair) { calInfo.point2 = pair.point2; calInfo.pair = true; calInfo.dA = par.a - st.par.a; }
         }
       }
       var L = st.L, dp = st.dp, t0 = st.t0, prog = st.prog;
@@ -333,7 +412,7 @@
       return out;
     }
 
-    return { predictRetention: predictRetention, embed: embed, calibrate: calibrate, clearCalibration: clearCalibration, calibrationRule: CAL,
+    return { predictRetention: predictRetention, embed: embed, calibrate: calibrate, clearCalibration: clearCalibration, calibrationRule: CAL, suggestSecondPoint: suggestSecondPoint,
       hasGraphModel: !!gnn, columns: columns.columns, meta: model.meta };
   }
 

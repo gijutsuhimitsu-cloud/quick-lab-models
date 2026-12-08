@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
 """蒸留のための「分子 × 条件」の組を作る（手元の CPU。教師のグラフのモデルに予測させて、小さいモデルの学習に足す行）。
   python train/gpu/gen_aug.py <データのフォルダ> [1 化合物あたりの数（既定 12）] [名前（既定 free）] [all]
-  - 化合物: その版の学習に入っている化合物（all を付けると評価用の 10% も入れる。本番用の全部の行での学習はこちら）
-  - 条件: 3 分の 2 は学習データにある分析法から（出所ごとに重みを付けて選ぶ。SMRT の 1 条件は実測で足りているので入れない）、
+  - 化合物: その版の学習に入っている化合物（all を付けると評価用の 10% も入れる。本番用の全部の行での学習はこちら）。順番だけに使う出所（MassBank・USGS）の化合物も入る
+  - 条件: 3 分の 2 は学習データにある分析法から（出所ごとに重みを付けて選ぶ。SMRT の 1 条件は実測で足りているので入れない。MassBank・USGS の分析法も入れない）、
           3 分の 1 は HSM2 の 551 カラム × ランダムな pH（2〜10.5）・溶媒（アセトニトリル 6 割）・温度（25〜50 °C）
   → 実測は増えない。SMRT にしか無い分子を、ほかのカラム・pH で教師がどう予測するかを、小さいモデルに写すための行。
 出力: <データのフォルダ>/aug.npz（ci, mi, IF, M_ext＝分析法の表の後ろに合成の条件を足した物, pH）
@@ -47,7 +47,7 @@ M_ext = np.vstack([M, M_syn]).astype(np.float32)
 pH_ext = np.concatenate([pH_m, pH_syn])
 a_ci = np.repeat(comps, K)
 a_mi = np.concatenate([rng.choice(used_m, (len(comps), k_real), p=pm), len(M) + rng.integers(0, n_syn, (len(comps), k_syn))], axis=1).ravel()
-pka, typ, perm = ionfeat.groups(R["IC"])
+pka, typ, perm = ionfeat.groups_any(np.hstack([R["IC"], R["IT"]])) if "IT" in R.files else ionfeat.groups(R["IC"])      # 第 5 版から: 補正ずみの基の表（IT）で電荷を計算する
 with np.errstate(all="ignore"):
     IF = ionfeat.features(pka[a_ci], typ[a_ci], perm[a_ci], pH_ext[a_mi], ionfeat.CAP_NO_GROUP)[:, meta["ion_keep"]].astype(np.float32)
     chk = rng.choice(np.where(use)[0], min(2000, int(use.sum())), replace=False)        # 元の行で同じ計算をして、書き出した IF と一致するか

@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: MIT
 """グラフのモデル（教師と、蒸留した小さいモデル）の学習（GPU。PyTorch だけ。RDKit は要らない＝グラフは手元の Node で graphs_js.cjs が作る）。
   python train_teacher.py --data gpu_data --graphs graphs_js.npz --model gnn --group free --seed 0 --epochs 40 --out runs/teach_s0
-  手順は README.md と run_gpu.sh。この写しは、元の作業の物から説明と既定の値だけを直した物（この写しでは未実行。PyTorch の無い PC で構文だけ確かめた）
+  手順は README.md と run_gpu.sh。この写しは、元の作業の物から説明と既定の値だけを直した物（2026-12-08 に、この写しを GCP の NVIDIA L4 1 枚で動かして、0.2 の重みを作った）。
+  0.2（版 K）で、記述子の入力を学習の範囲に留める処理（d_lo・d_hi）と、順番だけを当てる損失（--rank_w・--rank_src）を足した。pH の対の損失の試し（元の作業の --php_w）は版 K で使っていないので写していない
 出口は今のモデルと同じ: 機械学習が出すのは lkw 1 つ。保持の式と勾配の積分は、あとで手元の同じ道具で計算する。
   lkw = f0(z, c, u) + Σ_j s_j · softplus(g_j(z, c)) · q_j      z: 分子の表現、c: カラムと条件、q_j: 向きの決まったイオン化の量（s_j = ±1）、u: 向きの決まっていない量
   → 酸・塩基の pH の向きは、木のモデルの向きの制約と同じく、必ず守られる。
@@ -30,6 +31,9 @@ ap.add_argument("--aug_n", type=int, default=0)       # 学習に足す組の数
 ap.add_argument("--rt_w", type=float, default=0.0)    # > 0: 勾配の行は、実測の保持時間との差（分析時間に対する割合）を主な損失にする（rt_table_<group>.npz が要る）
 ap.add_argument("--lkw_w", type=float, default=0.2)   # --rt_w の時、逆算した lkw との差に残す重み（勾配の行）
 ap.add_argument("--export", type=int, default=0)      # 1: ブラウザ用に重みを書き出す（weights.bin・manifest.json・check.json）
+ap.add_argument("--rank_w", type=float, default=0.0)  # > 0: --rank_src の出所の行は、同じ分析法の中の順番だけを当てる（装置の定数が要らない。lkw との差の損失には使わない）
+ap.add_argument("--rank_src", default="")             # 順番だけに使う出所（カンマ区切り。meta.json の sources の名前。版 K は massbank_free,usgs_tm5a12）
+ap.add_argument("--drop_src", default="")             # 学習から外す出所（順番の損失の対照用）
 ap.add_argument("--predict", default="")      # 学習済みのフォルダ（カンマ区切り）。--aug の組を予測して --out/aug_pred.npy に平均を書く（教師の予測）
 A = ap.parse_args()
 torch.manual_seed(A.seed); np.random.seed(A.seed)
@@ -63,6 +67,10 @@ if A.all:
     tr = in_tr & ok
     va = np.zeros(len(ci), bool); va[np.random.default_rng(1).choice(np.where(tr)[0], min(8000, int(tr.sum())), replace=False)] = True     # 経過を見るだけ（学習に入っている行）
     test_c = np.zeros(len(ci), bool)
+SRC = np.array(meta["sources"])[R["src"]]
+rank_row = np.isin(SRC, [x for x in A.rank_src.split(",") if x]) if A.rank_src else np.zeros(len(ci), bool)
+if A.drop_src:
+    tr = tr & ~np.isin(SRC, [x for x in A.drop_src.split(",") if x])
 if A.max_rows:
     ix = np.where(tr)[0]; keep = np.random.default_rng(0).choice(ix, min(A.max_rows, len(ix)), replace=False); tr = np.zeros(len(ci), bool); tr[keep] = True
 cens = np.where(y_raw >= YC - 1e-6, 1, np.where(y_raw <= YF + 1e-6, -1, 0)).astype(np.int8)
@@ -79,6 +87,10 @@ def robust(x, m):
 
 trc = np.zeros(len(cks), bool); trc[np.unique(ci[tr])] = True
 Xd, d_mu, d_sd = robust(np.hstack([R["XC"], R["IC"]]), trc)
+# 2026-11-29：記述子の入力は、学習の化合物での最小〜最大に留める（学習の行には何も起きない）。学習で値が 1 つしか無かった列は 0 のまま。
+# 学習に 1 個も無かった基を持つ分子で、割る数（幅＋1e-6）がほぼ 0 になり、予測が端に張り付いていた（1H 形のテトラゾール）。ブラウザ側（js/gnn_model.js）も同じ。
+d_lo, d_hi = Xd[trc].min(0), Xd[trc].max(0)
+Xd = np.clip(Xd, d_lo, d_hi)
 trm = np.zeros(R["M"].shape[0], bool); trm[np.unique(mi[tr])] = True
 Mm = np.nan_to_num(R["M"].astype(np.float32), nan=0.0)
 m_mu, m_sd = Mm[trm].mean(0), Mm[trm].std(0) + 1e-6
@@ -206,6 +218,35 @@ if A.rt_w > 0:
     hasrt_t = T(has_rt, torch.bool)
     RT_SCALE = 0.03          # 分析時間の 3% の外れを、損失の 1 の大きさにする
 
+# ---- 順番の損失（2026-11-29 に足した。版 K のグラフのモデルで使う）----
+# --rank_src の出所の行は、死時間・装置の遅れが確かでない。lkw との差の損失には使わず、同じ分析法の中の 2 行ずつの「どちらが後に出るか」だけを当てる。
+rank_groups = None
+if A.rank_w > 0 and rank_row.any():
+    rr = np.where(tr[:n0] & rank_row)[0]
+    rank_groups = [T(rr[mi[rr] == m], torch.long) for m in np.unique(mi[rr])]
+    rank_groups = [g for g in rank_groups if len(g) >= 8]
+    rank_p = np.array([len(g) for g in rank_groups], float); rank_p /= rank_p.sum()
+    print("rank-only rows", len(rr), "methods", len(rank_groups), flush=True)
+if rank_row.any():
+    w_all[:n0][rank_row] = 0.0; w_t = T(w_all)          # 順番だけに使う行は、lkw との差の損失から外す
+    tr_reg = tr & ~np.r_[rank_row, np.zeros(len(tr) - n0, bool)] if len(tr) > n0 else tr & ~rank_row
+else:
+    tr_reg = tr
+
+
+def extra_loss(net, rng):
+    """順番の損失: 分析法を 1 つ選び（行の数に比例）、その中の 64 行までの対で、lkw の差が 0.1 より大きい物の向きを当てる"""
+    l = 0.0
+    if rank_groups:
+        g = rank_groups[int(rng.choice(len(rank_groups), p=rank_p))]
+        g = g[torch.randperm(len(g), device=dev)[:64]]
+        p = net(g); yy = y_t[g]
+        dp = p[:, None] - p[None, :]; dy = yy[:, None] - yy[None, :]
+        m = dy.abs() > 0.1
+        if m.any():
+            l = l + A.rank_w * F.softplus(-2.0 * dp[m] * torch.sign(dy[m])).mean()
+    return l
+
 
 def loss_fn(p, rows):
     yy, cc = y_t[rows], cens_t[rows]
@@ -250,7 +291,7 @@ if A.predict:
     np.save(os.path.join(A.out, "aug_pred.npy"), ps.mean(0)); np.save(os.path.join(A.out, "aug_pred_std.npy"), ps.std(0))
     print("aug rows", na, "mean", float(ps.mean()), "mean std between models", float(ps.std(0).mean()))
     sys.exit(0)
-tri, vai = np.where(tr)[0], np.where(va)[0]
+tri, vai = np.where(tr_reg)[0], np.where(va)[0]
 if A.aug_y:
     tri = np.concatenate([tri, n0 + np.where(aug_ok)[0]])
 if len(tri) < A.bs:
@@ -265,6 +306,7 @@ for ep in range(A.epochs):
     for b in range(nb):
         rows = T(perm[b * A.bs:(b + 1) * A.bs], torch.long)
         l = loss_fn(net(rows), rows)
+        if rank_groups: l = l + extra_loss(net, rng)
         opt.zero_grad(set_to_none=True); l.backward(); nn.utils.clip_grad_norm_(net.parameters(), 5.0); opt.step(); sched.step()
         tot += float(l)
     v = mae_unc(predict(net, vai), vai)
@@ -304,7 +346,7 @@ if A.export:
     manifest = dict(format=1, kind=A.model, group=A.group, hid=A.hid, layers=A.layers, head=A.head, n_params=int(off), atom_dims=A_DIMS, bond_dims=B_DIMS,
                     graph_version=int(G["version"]) if "version" in G.files else 0, feature_version=meta.get("fv"), n_desc=int(Xd.shape[1]),
                     method_features=meta["mnames"], ion_keep=meta["ion_keep"], ion_signs=meta["ion_signs"], jc=[int(x) for x in jc], ju=[int(x) for x in ju],
-                    norm=dict(d_mu=fl(d_mu), d_sd=fl(d_sd), m_mu=fl(m_mu), m_sd=fl(m_sd), q_sd=fl(q_sd), u_mu=fl(u_mu), u_sd=fl(u_sd)),
+                    norm=dict(d_mu=fl(d_mu), d_sd=fl(d_sd), d_lo=fl(d_lo), d_hi=fl(d_hi), m_mu=fl(m_mu), m_sd=fl(m_sd), q_sd=fl(q_sd), u_mu=fl(u_mu), u_sd=fl(u_sd)),
                     y_floor=YF, y_ceil=YC, tensors=man, train_rows=int(len(tri)), epochs=A.epochs, seed=A.seed)
     json.dump(manifest, open(os.path.join(A.out, "manifest.json"), "w"))
     rs = np.random.default_rng(5)
